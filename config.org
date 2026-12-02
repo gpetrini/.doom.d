@@ -1243,6 +1243,12 @@ The following config is necessary to make per-projects files in the server
   :after org
   )
 
+;; Contacts are headings of the files in ~/Org/contacts/ (MyOrg#29).
+(use-package! org-contacts
+  :defer t
+  :config
+  (setq org-contacts-files (my/contact-files)))
+
 ;; -------------------------------------------------------------------------
 ;; Refile e Organização de Notas Cornell no Denote
 ;; -------------------------------------------------------------------------
@@ -1389,13 +1395,42 @@ Pode ser chamado no Dired sobre um arquivo, ou num buffer PDF, ou a partir de `~
           (denote-retrieve-filename-identifier file)
           (denote-retrieve-title-or-filename file 'org)))
 
+(defun my/contact-files ()
+  "Org files in the contacts/ folder of the Denote directory (MyOrg#29)."
+  (directory-files (expand-file-name "contacts/" (denote-directory)) t "\\.org\\'"))
+
+(defun my/contact-links ()
+  "Alist of (NAME . LINK) for the level-1 headings with CUSTOM_ID in contacts/.
+LINK is a denote: link to the heading, described by NAME (MyOrg#29)."
+  (let (links)
+    (dolist (file (my/contact-files) (nreverse links))
+      (with-current-buffer (find-file-noselect file)
+        (org-map-entries
+         (lambda ()
+           (let ((name (substring-no-properties (org-get-heading t t t t)))
+                 (id (org-entry-get nil "CUSTOM_ID")))
+             (when id
+               (push (cons name (format "[[denote:%s::#%s][%s]]"
+                                        (denote-retrieve-filename-identifier file) id name))
+                     links))))
+         "LEVEL=1")))))
+
+(defun my/contact-pick (prompt)
+  "Prompt with PROMPT for a contact; return a denote: link to its heading."
+  (let ((cands (my/contact-links)))
+    (unless cands (user-error "No contact heading with CUSTOM_ID in contacts/"))
+    (cdr (assoc (completing-read prompt cands nil t) cands))))
+
 (defun my/gtd-property-links (property)
-  "denote: links offered as values of PROPERTY (MyOrg#27).
-AREA: area files; PROJECT: project files outside archive/.  Nil otherwise,
-so other properties keep their default completion."
-  (let ((type (pcase property ("AREA" "area") ("PROJECT" "project"))))
-    (when type
-      (mapcar #'my/denote-link-string (my/denote-files-of-type type)))))
+  "denote: links offered as values of PROPERTY (MyOrg#27, MyOrg#29).
+AREA: area files; PROJECT: project files outside archive/; DELEGATED_TO:
+contact headings.  Nil otherwise, so other properties keep their default
+completion."
+  (if (equal property "DELEGATED_TO")
+      (mapcar #'cdr (my/contact-links))
+    (let ((type (pcase property ("AREA" "area") ("PROJECT" "project"))))
+      (when type
+        (mapcar #'my/denote-link-string (my/denote-files-of-type type))))))
 
 (after! org
   (add-hook 'org-property-allowed-value-functions #'my/gtd-property-links))
@@ -1442,7 +1477,17 @@ Priority and effort are prompted and omitted when left empty."
   (my/capture--action
    "WAIT" "%?" nil "SCHEDULED: %^{Follow up}t\n"
    (format ":DELEGATED_TO: %s\n"
-           (my/denote-link-string (my/denote-pick "Delegated to: " "contact")))))
+           (my/contact-pick "Delegated to: "))))
+
+(defun my/capture-contact-file ()
+  (or (car (my/contact-files)) (user-error "No Org file in contacts/")))
+
+(defun my/capture-contact-template ()
+  "Contact heading whose CUSTOM_ID is the slug of its name (MyOrg#29)."
+  (let ((name (read-string "Name (sem acentos): ")))
+    (format (concat "* %s\n:PROPERTIES:\n:CUSTOM_ID: %s\n:CREATED: %%U\n"
+                    ":NICKNAME: %%^{Nickname}\n:EMAIL: %%^{Email}\n:END:\n%%?")
+            name (denote-sluggify-title name))))
 
 (after! org
   (setq org-capture-templates
@@ -1466,14 +1511,16 @@ Priority and effort are prompted and omitted when left empty."
           ("d" "Commitment (timed)" entry
            (file+function my/capture-target-file my/capture-goto-root)
            "* TODO %?\nSCHEDULED: %^{When}T\n:PROPERTIES:\n:CREATED: %U\n:END:\n%i"
-           :kill-buffer t))))
+           :kill-buffer t)
+          ("c" "Contact" entry (file my/capture-contact-file)
+           (function my/capture-contact-template) :kill-buffer t))))
 
 (defun my/denote-new (type)
   "Create a Denote file of TYPE with its root heading.
-TYPE is one of area, project, ticket, contact or meeting; further
-keywords are prompted."
+TYPE is one of area, project, ticket or meeting; further keywords are
+prompted.  Contacts are headings in contacts/, captured with key c."
   (interactive
-   (list (completing-read "Type: " '("area" "project" "ticket" "contact" "meeting") nil t)))
+   (list (completing-read "Type: " '("area" "project" "ticket" "meeting") nil t)))
   (let* ((title (denote-title-prompt))
          (keywords (delete-dups (cons type (denote-keywords-prompt))))
          (created (format ":CREATED: %s\n" (format-time-string (org-time-stamp-format t t))))
@@ -1489,9 +1536,6 @@ keywords are prompted."
                        (if (member "project" (denote-extract-keywords-from-path parent))
                            "PROJECT" "AREA")
                        (my/denote-link-string parent))))
-            ("contact"
-             (format "* %s :contact:\n:PROPERTIES:\n%s:NICKNAME: %s\n:EMAIL:\n:END:\n"
-                     title created (read-string "Nickname: ")))
             ("meeting" (format "* %s\n:PROPERTIES:\n%s:END:\n" title created))))
          (denote-templates (cons (cons 'my-root root) denote-templates)))
     (denote title keywords 'org nil nil 'my-root)))
