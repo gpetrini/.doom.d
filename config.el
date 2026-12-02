@@ -1224,7 +1224,7 @@ Return the symbol `missing' when the heading is not found."
          (state (org-get-todo-state)))
     (list :file file :state state
           :heading (replace-regexp-in-string
-                    "|" "\\\\vert{}" (org-get-heading t t t t))
+                    "|" "\\\\vert{}" (org-link-display-format (org-get-heading t t t t)))
           :link (format "denote:%s%s" (denote-retrieve-filename-identifier file)
                         (if cid (concat "::#" cid) ""))
           :root (= (org-current-level) 1)
@@ -1594,7 +1594,7 @@ Root headings are left alone (project files are archived whole)."
    '("Item" "Criado")
    (my/gtd--select (my/denote-files-of-type "inbox") '(level 1)
                    (lambda ()
-                     (list (replace-regexp-in-string "|" "\\\\vert{}" (org-get-heading t t t t))
+                     (list (replace-regexp-in-string "|" "\\\\vert{}" (org-link-display-format (org-get-heading t t t t)))
                            (my/gtd--date-string (org-entry-get nil "CREATED")))))))
 
 (defun my/gtd--view-stalled (items)
