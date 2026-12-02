@@ -1388,6 +1388,17 @@ Pode ser chamado no Dired sobre um arquivo, ou num buffer PDF, ou a partir de `~
           (denote-retrieve-filename-identifier file)
           (denote-retrieve-title-or-filename file 'org)))
 
+(defun my/gtd-property-links (property)
+  "denote: links offered as values of PROPERTY (MyOrg#27).
+AREA: area files; PROJECT: project files outside archive/.  Nil otherwise,
+so other properties keep their default completion."
+  (let ((type (pcase property ("AREA" "area") ("PROJECT" "project"))))
+    (when type
+      (mapcar #'my/denote-link-string (my/denote-files-of-type type)))))
+
+(after! org
+  (add-hook 'org-property-allowed-value-functions #'my/gtd-property-links))
+
 (defun my/capture-inbox-file ()
   "Return the single Denote inbox file."
   (or (car (my/denote-files-of-type "inbox"))
