@@ -6,7 +6,8 @@
 ;; Usage: #+BEGIN: my-gtd :view VIEW [:not-regexp RE]
 ;; VIEW is one of commitments, overdue, upcoming, areas, blocked, next-by-context
 ;; or project (open items of the project file holding the block).
-;; archive and archive-warning are defined in gtd-archive.el (MyOrg#26).
+;; archive and archive-warning are defined in gtd-archive.el (MyOrg#26);
+;; inbox stalled waiting tickler stale someday broken in gtd-review.el (MyOrg#31).
 
 (require 'cl-lib)
 (require 'subr-x)
@@ -112,7 +113,7 @@ Return the symbol `missing' when the heading is not found."
           :days (and date (org-time-stamp-to-now date))
           :timed (and sched (string-match-p "[0-9]:[0-9]" sched)
                       (equal state "TODO"))
-          :sched sched
+          :sched sched :tickler tickler
           :project project :area area
           :tags (seq-filter (lambda (tag) (string-prefix-p "@" tag)) (org-get-tags))
           :blockers (my/gtd--blockers (org-entry-get nil "BLOCKED_BY"))
@@ -120,14 +121,20 @@ Return the symbol `missing' when the heading is not found."
           :stale (and (equal state "NEXT") (my/gtd--stale-p))
           :hidden (my/gtd--hidden-p))))
 
-(defun my/gtd--items (&optional not-regexp)
-  "Open items of area, project and ticket files.
-File names matching NOT-REGEXP are excluded."
+(defun my/gtd--select (files query action)
+  "`org-ql-select' over FILES; nil when FILES is empty.
+\(`org-ql-select' on nil would search the current buffer.)"
   (require 'org-ql)
+  (when files (org-ql-select files query :action action)))
+
+(defun my/gtd--items (&optional not-regexp keep-hidden)
+  "Open items of area, project and ticket files.
+File names matching NOT-REGEXP are excluded; someday and future tickler
+items are dropped unless KEEP-HIDDEN."
   (let ((files (seq-remove (lambda (f) (and not-regexp (string-match-p not-regexp f)))
                            (my/denote-files-of-type "area" "project" "ticket"))))
-    (seq-remove (lambda (it) (plist-get it :hidden))
-                (org-ql-select files '(todo) :action #'my/gtd--item))))
+    (seq-remove (lambda (it) (and (not keep-hidden) (plist-get it :hidden)))
+                (my/gtd--select files '(todo) #'my/gtd--item))))
 
 ;;;; Rendering
 
@@ -223,8 +230,8 @@ File names matching NOT-REGEXP are excluded."
   "Dynamic block for the GTD views; see the commentary of gtd-views.el."
   (let* ((start (point))
          (view (plist-get params :view))
-         (items (unless (memq view '(archive archive-warning))
-                  (my/gtd--items (plist-get params :not-regexp))))
+         (items (unless (memq view '(archive archive-warning inbox someday))
+                  (my/gtd--items (plist-get params :not-regexp) (eq view 'tickler))))
          (horizon (lambda (it) (let ((d (plist-get it :days))) (and d (<= 0 d my/gtd-horizon-days))))))
     (pcase view
       ('commitments
@@ -253,6 +260,13 @@ File names matching NOT-REGEXP are excluded."
                                 (plist-get it :blockers)))))
       ('next-by-context (my/gtd--view-next-by-context items))
       ('archive (my/gtd--view-archive))
+      ('inbox (my/gtd--view-inbox))
+      ('stalled (my/gtd--view-stalled items))
+      ('waiting (my/gtd--view-waiting items))
+      ('tickler (my/gtd--view-tickler items))
+      ('stale (my/gtd--view-stale items))
+      ('someday (my/gtd--view-someday))
+      ('broken (my/gtd--view-broken items))
       ('archive-warning (my/gtd--view-archive-warning))
       ('project
        (let ((self (buffer-file-name)))

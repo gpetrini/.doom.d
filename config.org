@@ -1499,6 +1499,7 @@ keywords are prompted."
 
 (load! "gtd-views")
 (load! "gtd-archive")
+(load! "gtd-review")
 
 (setq org-agenda-files '("~/Dropbox/GTD/" "~/Dropbox/GTD/gcal/"))
 
