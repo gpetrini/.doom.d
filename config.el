@@ -916,6 +916,7 @@ keywords are prompted."
 (map! :leader :desc "New typed Denote file" "n k" #'my/denote-new)
 
 (load! "gtd-views")
+(load! "gtd-archive")
 
 (setq org-agenda-files '("~/Dropbox/GTD/" "~/Dropbox/GTD/gcal/"))
 

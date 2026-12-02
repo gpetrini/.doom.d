@@ -6,6 +6,7 @@
 ;; Usage: #+BEGIN: my-gtd :view VIEW [:not-regexp RE]
 ;; VIEW is one of commitments, overdue, upcoming, areas, blocked, next-by-context
 ;; or project (open items of the project file holding the block).
+;; archive and archive-warning are defined in gtd-archive.el (MyOrg#26).
 
 (require 'cl-lib)
 (require 'subr-x)
@@ -222,7 +223,8 @@ File names matching NOT-REGEXP are excluded."
   "Dynamic block for the GTD views; see the commentary of gtd-views.el."
   (let* ((start (point))
          (view (plist-get params :view))
-         (items (my/gtd--items (plist-get params :not-regexp)))
+         (items (unless (memq view '(archive archive-warning))
+                  (my/gtd--items (plist-get params :not-regexp))))
          (horizon (lambda (it) (let ((d (plist-get it :days))) (and d (<= 0 d my/gtd-horizon-days))))))
     (pcase view
       ('commitments
@@ -250,6 +252,8 @@ File names matching NOT-REGEXP are excluded."
                                         (my/gtd--date-string (plist-get it :date))))
                                 (plist-get it :blockers)))))
       ('next-by-context (my/gtd--view-next-by-context items))
+      ('archive (my/gtd--view-archive))
+      ('archive-warning (my/gtd--view-archive-warning))
       ('project
        (let ((self (buffer-file-name)))
          (my/gtd--items-table (seq-filter (lambda (it) (and (equal (plist-get it :project) self)
