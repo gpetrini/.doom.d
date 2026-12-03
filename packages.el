@@ -136,7 +136,6 @@
 (package! tempel)
 (package! tempel-collection)
 
-(package! org-gtd)
 (package! djvu)
 
 ;; (package! org-repeat-by-cron)

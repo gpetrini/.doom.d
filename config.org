@@ -1150,6 +1150,8 @@ The following config is necessary to make per-projects files in the server
   )
 
 (setq! denote-directory (expand-file-name "~/Org/"))
+;; org-gcal mirror: not Denote notes (MyOrg#30).
+(setq! denote-excluded-directories-regexp "\\`gcal\\(/\\|\\'\\)")
 
 
 (use-package! citar-denote
@@ -1513,7 +1515,10 @@ Priority and effort are prompted and omitted when left empty."
            "* TODO %?\nSCHEDULED: %^{When}T\n:PROPERTIES:\n:CREATED: %U\n:END:\n%i"
            :kill-buffer t)
           ("c" "Contact" entry (file my/capture-contact-file)
-           (function my/capture-contact-template) :kill-buffer t))))
+           (function my/capture-contact-template) :kill-buffer t)
+          ;; Lands in gcal/<calendar>.org; org-gcal posts it on finalize.
+          ("g" "Google event" entry (file my/gcal-capture-target)
+           "* %^{Title}\n:org-gcal:\n%^T\n%?\n:END:" :kill-buffer t))))
 
 (defun my/denote-new (type)
   "Create a Denote file of TYPE with its root heading.
@@ -1542,7 +1547,16 @@ prompted.  Contacts are headings in contacts/, captured with key c."
 
 (map! :leader :desc "New typed Denote file" "n k" #'my/denote-new)
 
-(setq org-agenda-files '("~/Dropbox/GTD/" "~/Dropbox/GTD/gcal/"))
+(defun my/agenda-files (&rest _)
+  "Set `org-agenda-files' to the gcal mirror and the open GTD files (MyOrg#30).
+GTD files are area, project, ticket and inbox files outside archive/.
+Recomputed before each agenda, so new files need no restart."
+  (setq org-agenda-files
+        (append (when (file-directory-p my/gcal-directory) (list my/gcal-directory))
+                (my/denote-files-of-type "area" "project" "ticket" "inbox"))))
+
+(advice-add 'org-agenda :before #'my/agenda-files)
+(advice-add 'org-agenda-list :before #'my/agenda-files)
 
 ;; This affects tasks blocked by subtasks
 (after! org-agenda
@@ -1571,120 +1585,6 @@ prompted.  Contacts are headings in contacts/, captured with key c."
  )
 
 
-(setq org-agenda-custom-commands
-     '(
-       ("o" "Super view"
-        (
-
-         (alltodo "" ((org-agenda-overriding-header "")
-                     (org-super-agenda-groups
-                      '(
-                        (:name "Overdue"
-                         :and (:deadline past :todo ("TODO" "NEXT" "WAIT"))
-                         :and (:scheduled past :todo ("TODO" "NEXT" "WAIT")))
-                        (:discard (:anything t)
-                                  )))))
-        (agenda "" ((org-agenda-overriding-header "")
-                    (org-super-agenda-groups
-                     '(
-                       (
-                        :name "Already Done"
-                        :todo "DONE"
-                        :log t
-                        :order 2
-                        )
-                       (:name "Due Later"
-                        :and (:deadline future :todo ("TODO" "NEXT" "WAIT"))
-                        :order 11)
-                       (:name "Today"
-                        :time-grid t
-                        :scheduled today
-                        :deadline today
-                        :order 1)
-                       ))))
-        ;; FIXME Add untaggeds
-        (alltodo "" ((org-agenda-overriding-header "All TODOs")
-                     (org-super-agenda-groups
-                      '(
-                        (:name "Scheduled Soon"
-                         :scheduled future
-                         :order 1)
-                        (:name "Important"
-                         :discard (:tag "Archived")
-                         :and (:priority "A" :deadline t)
-                         :order 2)
-                        (:name "Meetings"
-                         :category "Meetings"
-                         :discard (:not (:todo ("TODO" "WAITING" "NEXT" )))
-                         :order 3)
-                        (:name "Concurso"
-                         :category "Concurso"
-                         :order 3
-                         )
-                        (:name "MADE"
-                         :category "MADE"
-                         :order 3
-                         )
-                        (:name "Reading list"
-                         :category "Reading list"
-                         :order 4
-                         )
-                        (:name "Bureaucracy"
-                         :category "Bureaucracy"
-                         :order 5
-                         )
-                        (:name "PhD"
-                         :category "PhD"
-                         :order 5
-                         )
-                        (:name "Conferences and Workshops"
-                         :category "Conferences"
-                         :order 5)
-                        (:name "Active papers"
-                         :category "Paper-related"
-                         :property ("ORG_GTD"  "Project")
-                         )
-                        (:name "Ticklers"
-                         :property ("ORG_GTD"  "Tickler")
-                         :order 5)
-                        (:name "PED"
-                         :category "PED"
-                         :order 6
-                         )
-                        (:name "Paper reviews"
-                         :category "Paper reviews"
-                         :order 8)
-                        (:name "YSI Related"
-                         :category "YSI"
-                         :order 8
-                         )
-                        (:name "Habits"
-                         :property ("ORG_GTD"  "Habit")
-                         :order 12)
-                        (:name "Home/Chores"
-                         :category "Home/Chores"
-                         :order 12)
-                        (:name "Computer related"
-                         :category "Computer-related"
-                         :order 13)
-                        (:name "Emacs related"
-                         :category "Emacs-related"
-                         :order 13)
-                        (:name "Archive"
-                         :tag "Archived"
-                         :order 100
-                         )
-                        (:name "Someday"
-                         :property ("ORG_GTD"  "Someday")
-                         :order 100)
-                        )
-                      )
-                     )
-                 )
-        )
-       )
-      )
-    )
 (map! :desc "Next line"
      :map org-super-agenda-header-map
      "j" 'org-agenda-next-line)
@@ -2341,40 +2241,28 @@ Root headings are left alone (project files are archived whole)."
 
 ** Gcal sync
 
-Google Calendar is mirrored by org-gcal into =~/Dropbox/GTD/gcal/=, one file per
+Google Calendar is mirrored by org-gcal into =~/Org/gcal/=, one file per
 calendar, each carrying its own =#+CATEGORY= and =#+FILETAGS=.
-The subdirectory is added to `org-agenda-files' separately (the directory form
-of that variable is not recursive).
+The directory is outside git (=.gitignore=) and excluded from Denote; each
+machine fetches its own copy, Google being the source (MyOrg#30).
+`my/agenda-files' adds it to `org-agenda-files'.
 
-Division of responsibility with org-gtd:
+Division of responsibility with the GTD files in Denote:
 
 - Appointments (a fixed time agreed with other people) live in Google and in
   =gcal/=; =org-gcal-sync= is bidirectional inside =gcal/= only.
-- Dated tasks live in the org-gtd =Calendar= bucket and are never pushed to
-  Google. Their repeaters and state log have no counterpart in the Google event
-  model.
-- A fetched event is not an org-gtd item and carries no =ORG_GTD= property, so
-  it is invisible to every type-filtered Engage block. Until 2026-09-22 each
-  event was stamped =ORG_GTD: Calendar= plus =ORG_GTD_TIMESTAMP= to reach the
-  day block; the stamp also made every past appointment a permanent entry of
-  the "Missed events" block (=(type . calendar) (when . past)=), because a
-  Google event has no TODO keyword and nothing ever marks it =DONE= or =KILL=,
-  while the block only excludes done items. The day block is therefore a
-  native agenda block whose skip function, `my/gtd-skip-unless-day-item',
-  keeps org-gtd =Calendar= and =Habit= entries and anything carrying
-  =org-gcal-managed=. Events reach it through the active timestamp in their
-  =:org-gcal:= drawer, which `org-agenda-get-timestamps' scans like any other,
-  not through =ORG_GTD_TIMESTAMP=.
-  Side effect, unchanged: `my-gtd-archive-killed-items' matches on the
-  keyword over all agenda files, so a cancelled (=KILL=) event goes to the
-  yearly GTD archive instead of =gcal/<file>_archive=.
-- A fetched event is never refiled into =org-gtd-tasks.org=. org-gcal appends
+- Dated tasks live as =SCHEDULED= headings in the area, project and ticket
+  files and are never pushed to Google. Their repeaters and state log have no
+  counterpart in the Google event model.
+- A fetched event carries no TODO keyword, so the =my-gtd= dblocks never list
+  it; it reaches `org-agenda' through the active timestamp in its =:org-gcal:=
+  drawer.
+- A fetched event is never refiled into a Denote file. org-gcal appends
   new events as level-1 headings at the end of the target file, and its
   auto-archive uses `org-archive-location' from whatever file the event sits
-  in, so an event refiled into the org-gtd file would end up in
-  =org-gtd-tasks.org_archive=. When an event implies work, capture an org-gtd
-  item with an =id:= link to the event: =, G c= on the event creates its =ID=
-  and opens the inbox capture with the link as body.
+  in. When an event implies work, =, G c= on the event creates its =ID= and
+  opens the inbox capture (=i=) with an =id:= link to the event as body; the
+  gcal files are not Denote notes, so =id:= is the only link form available.
 - The reverse direction is the =g= capture template: it files a heading with
   an =:org-gcal:= drawer into the chosen =gcal/= file (the file decides the
   calendar, the drawer timestamp the time). org-gcal itself hooks
@@ -2389,14 +2277,14 @@ Division of responsibility with org-gtd:
   retrigger it, and every half-typed heading would reach Google and its
   guests. What runs instead is a fetch-only timer every ten minutes, started
   when org-gcal loads, that gives up rather than erroring when a sync is
-  running, a =gcal/= buffer is modified or a conflict file exists. Pushes stay
+  running or a =gcal/= buffer is modified. Pushes stay
   manual (=, G p=) and are ETag-guarded: a push over a stale copy gets HTTP
   412 and org-gcal then overwrites the local entry with the server version,
   never the reverse. Fetched entries carry =org-gcal-managed: gcal=, which
   bulk syncs never push. The residual risk is therefore an edit made in
   =gcal/= and never posted, not a conflict.
-- Events cancelled in Google are marked =KILL=, the org-gtd cancellation
-  keyword, and never removed; the auto-archive takes them once they leave the
+- Events cancelled in Google are marked =KILL=, the cancellation keyword, and
+  never removed; the auto-archive takes them once they leave the
   `org-gcal-up-days' window.
 - Classroom calendars (=CE*=, =HO*=) and the contacts birthday calendar are not
   synced.
@@ -2407,12 +2295,8 @@ rediscovered:
 - `org-gcal-sync' is asynchronous and does not save the buffers it writes to;
   the only `save-buffer' is on the auto-archive path, which runs before the
   fetch. Left alone, the =gcal/= buffers stay modified until something saves
-  them, which is the main source of Syncthing conflicts. The advice below saves
-  them when the deferred settles, and refuses to start a sync from a modified
-  buffer or while a conflict copy (Syncthing =sync-conflict=, Dropbox
-  "conflicted copy"/"conflito") exists. =, G x= lists such copies under the
-  whole GTD directory; for =gcal/= files the rule is to delete the copy and
-  fetch again, since Google holds the truth.
+  them. The advice below saves them when the deferred settles, and refuses to
+  start a sync from a modified buffer.
 - org-gcal registers its OAuth provider at load time and warns if
   `org-gcal-client-id' or `org-gcal-client-secret' is nil at that point. The
   credentials are therefore set in `after!' =oauth2-auto=, which org-gcal
@@ -2480,7 +2364,7 @@ unchanged on a machine that has not been set up.
 (defvar my/gcal-enabled-p (file-exists-p "~/.authinfo.gpg")
   "Non-nil on machines where the Google credentials are available.")
 
-(defvar my/gcal-directory "~/Dropbox/GTD/gcal/"
+(defvar my/gcal-directory "~/Org/gcal/"
   "Directory holding one org file per synced Google calendar.")
 
 (defvar my/gcal-calendars
@@ -2490,17 +2374,6 @@ unchanged on a machine that has not been set up.
 Each maps to gcal/<slug>.org and to a `machine gcal:<slug>' line in
 ~/.authinfo.gpg holding the calendar ID.")
 
-(defvar my/gtd-conflict-regexp "sync-conflict\\|conflicted copy\\|conflito"
-  "File-name fragments of Syncthing and Dropbox conflict copies.")
-
-(defun my/gtd-conflicts ()
-  "List Dropbox/Syncthing conflict copies under the GTD directory in dired."
-  (interactive)
-  (let ((files (directory-files-recursively "~/Dropbox/GTD/" my/gtd-conflict-regexp)))
-    (if files
-        (dired (cons "~/Dropbox/GTD/" files))
-      (message "No conflict copies under ~/Dropbox/GTD/"))))
-
 (defun my/gcal-buffers ()
   "Buffers visiting a file under `my/gcal-directory'."
   (seq-filter (lambda (buf)
@@ -2509,10 +2382,7 @@ Each maps to gcal/<slug>.org and to a `machine gcal:<slug>' line in
               (buffer-list)))
 
 (defun my/gcal-before-sync (&rest _)
-  "Refuse to sync over Syncthing conflicts or unsaved edits; else reload from disk."
-  (when (directory-files my/gcal-directory nil my/gtd-conflict-regexp)
-    (user-error "org-gcal: resolve the conflict copies in %s first"
-                my/gcal-directory))
+  "Refuse to sync over unsaved edits; else reload from disk."
   (dolist (buf (my/gcal-buffers))
     (when (buffer-modified-p buf)
       (user-error "org-gcal: save %s before syncing" (buffer-name buf)))
@@ -2532,10 +2402,9 @@ Each maps to gcal/<slug>.org and to a `machine gcal:<slug>' line in
 
 (defun my/gcal-fetch-quietly ()
   "Fetch from Google without pushing, unless it is unsafe to touch the files.
-Gives up silently when a sync is already running, a gcal buffer has unsaved
-edits, or a Syncthing conflict file exists."
+Gives up silently when a sync is already running or a gcal buffer has unsaved
+edits."
   (unless (or (bound-and-true-p org-gcal--sync-lock)
-              (directory-files my/gcal-directory nil my/gtd-conflict-regexp)
               (seq-some #'buffer-modified-p (my/gcal-buffers)))
     (org-gcal-sync 'skip-export 'silent)))
 
@@ -2548,13 +2417,13 @@ is posted as soon as the capture ends."
                     my/gcal-directory))
 
 (defun my/gcal-capture-action ()
-  "Capture an org-gtd inbox item whose body links to the event at point."
+  "Capture an inbox item whose body links to the event at point."
   (interactive)
   (org-back-to-heading t)
   (let ((org-capture-initial
          (org-link-make-string (concat "id:" (org-id-get-create))
                                (org-get-heading t t t t))))
-    (org-gtd-capture nil "i")))
+    (org-capture nil "i")))
 
 (when my/gcal-enabled-p
   (setq epg-pinentry-mode 'loopback)
@@ -2586,13 +2455,12 @@ is posted as soon as the capture ends."
          :desc "Post at point"   "p" #'org-gcal-post-at-point
          :desc "Delete at point" "d" #'org-gcal-delete-at-point
          :desc "Capture action"  "c" #'my/gcal-capture-action
-         :desc "Conflict copies" "x" #'my/gtd-conflicts
          :desc "Unlock"          "u" #'org-gcal--sync-unlock))
   :custom
   (org-gcal-up-days 30)
   (org-gcal-down-days 120)
   (org-gcal-strip-html-descriptions t)
-  ;; Match the org-gtd cancellation keyword; never remove, auto-archive does it.
+  ;; Match the KILL cancellation keyword; never remove, auto-archive does it.
   (org-gcal-cancelled-todo-keyword "KILL")
   (org-gcal-remove-api-cancelled-events nil)
   :config
@@ -2988,484 +2856,6 @@ mu index
 (use-package! eglot-tempel
     :after eglot)
 #+end_src
-
-* Org-gtd
-:PROPERTIES:
-:ID:       80f9c709-b5d3-4b7f-ac0c-74a1e2c517f2
-:END:
-
-#+begin_src emacs-lisp  :results none
-
-(use-package! org-gtd
-  :after org
-  :init
-  ;; Suppress upgrade warnings (must be set before package loads)
-  (setq org-gtd-update-ack "4.0.7")
-  (setq org-gtd-directory "~/Dropbox/GTD/")
-  :custom
-  (org-gtd-keyword-mapping '((todo . "TODO")
-                             (next . "NEXT")
-                             (wait . "WAIT")
-                             (done . "DONE")
-                             (canceled . "KILL")))
-  ;; Enable per-type refile prompting (recommended)
-  ;; Without this, all items auto-refile to first target without prompting
-  (org-id-link-to-org-use-id 'create-if-interactive-and-no-custom-id)
-  (org-gtd-refile-to-any-target nil)
-  :config
-  (org-edna-mode)
-  ;; Doom-style leader key bindings
-  ;; Clarify map binding
-  (map! :map org-mode-map
-        :localleader
-        (:prefix ("D" . "org-gtd")
-         :desc "Capture"           "c"  #'org-gtd-capture
-         :desc "Daily view"        "e"  #'my/gtd-daily-view
-         :desc "Command center"    "a"  #'org-gtd-command-center
-         :desc "Archive completed" "A"  #'org-gtd-archive-completed-items
-         :desc "Process inbox"     "p"  #'org-gtd-process-inbox
-         :desc "Show all next"     "n"  #'org-gtd-show-all-next
-         :desc "Clarify item"      "k"  #'org-gtd-clarify-item
-         :desc "Stuck projects"    "s"  #'org-gtd-reflect-stuck-projects
-         :desc "Set area of focus" "f"  #'org-gtd-area-of-focus-set-on-item-at-point))
-  (map! :leader
-        (:prefix ("D" . "org-gtd")
-         :desc "Capture"           "c"  #'org-gtd-capture
-         :desc "Daily view"        "e"  #'my/gtd-daily-view
-         :desc "Command center"    "a"  #'org-gtd-command-center
-         :desc "Archive completed" "A"  #'org-gtd-archive-completed-items
-         :desc "Process inbox"     "p"  #'org-gtd-process-inbox
-         :desc "Show all next"     "n"  #'org-gtd-show-all-next
-         :desc "Clarify item"      "k"  #'org-gtd-clarify-item
-         :desc "Stuck projects"    "s"  #'org-gtd-reflect-stuck-projects
-         :desc "Set area of focus" "f"  #'org-gtd-area-of-focus-set-on-item-at-point))
-  (map! :map org-gtd-clarify-mode-map
-        :desc "Organize this item" "C-c c" #'org-gtd-organize)
-  ;; Quick task actions in agenda view
-  (map! :map org-agenda-mode-map
-        :desc "GTD quick actions" "C-c ." #'org-gtd-agenda-transient)
-  )
-
-
-(setq org-gtd-areas-of-focus
-      '(
-        ;; --- Academic core ---
-        "Teaching"
-        "Lectures"
-        "Supervisions"
-        "Paper-related"
-        "Grants"
-        "Service"
-        "Editorial"
-        "Paper reviews"
-        ;; --- Institutions ---
-        "Unicamp"
-        "SantAnna"
-        "MADE"
-        "YSI"
-        ;; --- Events ---
-        "Conferences"
-        "Events and Trips"
-        ;; --- Personal development ---
-        "Reading list"
-        "Literature update"
-        ;; --- Admin ---
-        "Bureaucracy"
-        "Email"
-        "Meetings"
-        "Planning"
-        "Appointments"
-        ;; --- Tech ---
-        "Computer-related"
-        "Emacs-related"
-        "Github"
-        "Package"
-        ;; --- Research groups ---
-        "Research Groups"
-        ;; --- Personal ---
-        "Home/Chores"
-        "Health"
-        ;; --- Catchall ---
-        "Inbox"
-        ))
-
-(setq org-gtd-organize-hooks '(org-gtd-set-area-of-focus
-                               org-set-tags-command
-                               ))
-
-(defun my-gtd-add-effort ()
-  "Prompt for effort estimation when organizing single actions and projects."
-  (when (org-gtd-organize-type-member-p '(single-action project-heading calendar delegated habit))
-    (call-interactively #'org-set-effort)))
-
-(add-to-list 'org-gtd-organize-hooks 'my-gtd-add-effort)
-
-(defun my-gtd-add-priority ()
-  "Prompt for priority when organizing single actions."
-  (when (org-gtd-organize-type-member-p '(single-action project-heading calendar delegated habit))
-    (call-interactively #'org-priority)))
-
-(add-to-list 'org-gtd-organize-hooks 'my-gtd-add-priority)
-
-(defun my-gtd-add-schedule ()
-  "Prompt for schedule when organizing quick actions and single actions."
-  (when (org-gtd-organize-type-member-p '(single-action quick-action))
-    (call-interactively #'org-schedule)))
-
-(add-to-list 'org-gtd-organize-hooks 'my-gtd-add-schedule)
-
-(defun my-gtd-smart-schedule (orig-fun &optional arg time)
-  "Schedule item, redirecting to ORG_GTD_TIMESTAMP for gtd-typed items."
-  (let ((gtd-type (org-entry-get (point) "ORG_GTD")))
-    (if (member gtd-type '("Tickler" "Calendar" "Delegated"))
-        (let* ((prompt (cond ((equal gtd-type "Tickler")  "When to revisit?")
-                             ((equal gtd-type "Calendar") "When is this happening?")
-                             ((equal gtd-type "Delegated") "When to check in?")))
-               (date (org-gtd-prompt-for-active-date prompt)))
-          (org-entry-put (point) "ORG_GTD_TIMESTAMP" date))
-      (funcall orig-fun arg time))))
-
-(advice-add 'org-schedule :around #'my-gtd-smart-schedule)
-
-(defun my-gtd-archive-killed-items ()
-  "Archive all remaining KILL-state items not caught by org-gtd-archive-completed-items."
-  (let ((org-archive-location (org-gtd--effective-archive-location))
-        (canceled (org-gtd-keywords--canceled)))
-    (org-map-entries
-     (lambda ()
-       (when (equal (org-get-todo-state) canceled)
-         (setq org-map-continue-from
-               (org-element-property :begin (org-element-at-point)))
-         (org-archive-subtree-default)))
-     nil
-     'agenda)))
-
-(advice-add 'org-gtd-archive-completed-items :after #'my-gtd-archive-killed-items)
-
-
-(defun my/gtd-skip-unless-day-item ()
-  "Keep org-gtd Calendar and Habit entries and Google Calendar events.
-Replaces `org-gtd-view-lang--skip-unless-calendar-or-habit', which requires
-ORG_GTD: the events mirrored into gcal/ are deliberately untyped, so that
-past ones stay out of the type-filtered blocks."
-  (if (and (or (member (org-entry-get (point) "ORG_GTD")
-                       (list (org-gtd-type-org-gtd-value 'calendar)
-                             (org-gtd-type-org-gtd-value 'habit)))
-               (org-entry-get (point) "org-gcal-managed"))
-           (not (org-entry-is-done-p)))
-      nil
-    (org-entry-end-position)))
-
-(defun my/gtd-daily-view ()
-  "Show planning views"
-  (interactive)
-  (org-gtd-view-show
-   '(
-
-     ((name . "󰃹 Overdue")
-      (type . next-action)
-      (scheduled . past)
-      )
-
-     ((name . "󰏺 Missed events")
-      (type . calendar)
-      (when . past)
-      )
-
-     ((name . "󰃹 Missed check-in")
-      (type . tickler)
-      (when . past)
-      )
-
-     ((name . "󰃭 Due today")
-      (type . calendar)
-      (when . today))
-
-     ((name . "󰕪 Today's schedule")
-      (native . (agenda ""
-                        ((org-agenda-overriding-header "󰕪 Today's schedule")
-                         (org-agenda-span 1)
-                         (org-agenda-start-day nil)
-                         (org-agenda-skip-additional-timestamps-same-entry t)
-                         (org-agenda-skip-function 'my/gtd-skip-unless-day-item)))))
-
-     ((name . "󰃶 Scheduled for today")
-      (type . next-action)
-      (scheduled . today)
-      )
-
-     ((name . "󰢌 Tickler items ready for today")
-      (type . tickler)
-      (when . today))
-
-     ((name . " Delegation check-ins")
-      (type . delegated)
-      (when . today))
-
-
-     ((name . " High priority focused Work for today")
-      (type . next-action)
-      (priority . A)
-      (scheduled . today)
-      (effort . (> "0:30"))
-      )
-
-      ((name . "󰒭 All actions ready to be executed")
-       (type . next-action)
-       )
-
-      ((name . "󱙬 Next time-dependent events")
-       (type . calendar)
-       (when . future))
-
-
-
-      ((name . " Low priority")
-       (type . next-action)
-       (priority . (B C))
-       (effort . (> "0:30"))
-       )
-
-       ((name . " Easy picks")
-        (effort . (between "0:05" "0:15"))
-        (type . next-action)
-        )
-
-
-       ((name . " Completed projects")
-        (type . completed-project)
-        )
-
-       ((name . " Stuck projects")
-        (type . stuck-project)
-        )
-
-       ((name . " Tickler projects")
-        (type . incubated-project)
-        )
-
-       ;; --- Academic core ---
-       ((name . " Teaching")
-        (area-of-focus . "Teaching")
-        (type . next-action)
-        )
-
-       ((name . " Lectures")
-        (area-of-focus . "Lectures")
-        (type . next-action)
-        )
-
-       ((name . " Supervisions")
-        (area-of-focus . "Supervisions")
-        (type . next-action)
-        )
-
-       ((name . " Paper-related")
-        (area-of-focus . "Paper-related")
-        (type . next-action)
-        )
-
-       ((name . " Grants")
-        (area-of-focus . "Grants")
-        (type . next-action)
-        )
-
-       ((name . " Service")
-        (area-of-focus . "Service")
-        (type . next-action)
-        )
-
-       ((name . " Editorial")
-        (area-of-focus . "Editorial")
-        (type . next-action)
-        )
-
-       ((name . " Paper reviews")
-        (area-of-focus . "Paper reviews")
-        (type . next-action)
-        )
-
-       ;; --- Institutions ---
-       ((name . " Unicamp")
-        (area-of-focus . "Unicamp")
-        (type . next-action)
-        )
-
-       ((name . " SantAnna")
-        (area-of-focus . "SantAnna")
-        (type . next-action)
-        )
-
-       ((name . " MADE")
-        (area-of-focus . "MADE")
-        (type . next-action)
-        )
-
-       ((name . " YSI")
-        (area-of-focus . "YSI")
-        (type . next-action)
-        )
-
-       ;; --- Events ---
-       ((name . " Conferences")
-        (area-of-focus . "Conferences")
-        (type . next-action)
-        )
-
-       ((name . " Events and Trips")
-        (area-of-focus . "Events and Trips")
-        (type . next-action)
-        )
-
-       ;; --- Personal development ---
-       ((name . " Learning")
-        (area-of-focus . "Learning")
-        (type . next-action)
-        )
-
-       ((name . " Reading list")
-        (area-of-focus . "Reading list")
-        (type . next-action)
-        )
-
-       ((name . " Literature update")
-        (area-of-focus . "Literature update")
-        (type . next-action)
-        )
-
-       ;; --- Admin ---
-       ((name . " Bureaucracy")
-        (area-of-focus . "Bureaucracy")
-        (type . next-action)
-        )
-
-       ((name . " Email")
-        (area-of-focus . "Email")
-        (type . next-action)
-        )
-
-       ((name . " Meetings")
-        (area-of-focus . "Meetings")
-        (type . calendar)
-        (when . future)
-        )
-
-       ((name . " Planning")
-        (area-of-focus . "Planning")
-        (type . next-action)
-        )
-
-       ((name . " Appointments")
-        (area-of-focus . "Appointments")
-        (type . next-action)
-        )
-
-       ;; --- Tech ---
-       ((name . " Computer-related")
-        (area-of-focus . "Computer-related")
-        (type . next-action)
-        )
-
-       ((name . " Emacs-related")
-        (area-of-focus . "Emacs-related")
-        (type . next-action)
-        )
-
-       ((name . " Github")
-        (area-of-focus . "Github")
-        (type . next-action)
-        )
-
-       ((name . " Package")
-        (area-of-focus . "Package")
-        (type . next-action)
-        )
-
-       ;; --- Research groups ---
-       ((name . " Research Groups")
-        (area-of-focus . "Research Groups")
-        (type . next-action)
-        )
-
-       ;; --- Personal ---
-       ((name . " Home/Chores")
-        (area-of-focus . "Home/Chores")
-        (type . next-action)
-        )
-
-       ((name . " Health")
-        (area-of-focus . "Health")
-        (type . next-action)
-        )
-
-       ;; --- Catchall ---
-       ((name . " Unestimated")
-        (type . next-action)
-        (effort . nil)
-        )
-
-       ((name . "Papers ideas")
-        (type . someday)
-        (area-of-focus . "Paper-related")
-        )
-
-       ((name . "󱫢 When idle")
-        (type . next-action)
-        (tags . ("@free"))
-        )
-
-
-       )
-      )
-     )
-
-
-   (setq org-gtd-capture-templates
-         `(
-           ("i" "Inbox"
-            entry  (file ,#'org-gtd-inbox-path)
-            "* %?\n:PROPERTIES:\n:ID: %(org-id-uuid)\n:ORG_GTD_CAPTURED_AT: %U\n:END:\n  %i"
-            :kill-buffer t)
-           ("l" "Inbox with link"
-            entry  (file ,#'org-gtd-inbox-path)
-            "* %? [[%^{Link}][%^{Name}]]\n:PROPERTIES:\n:ID: %(org-id-uuid)\n:ORG_GTD_CAPTURED_AT: %U\n:END:\n  %i"
-            :kill-buffer t)
-           ("a" "Add to reading list"
-            entry  (file ,#'org-gtd-inbox-path)
-            "* Read [[%^{Link}][%^{Name}]]\n:PROPERTIES:\n:ID: %(org-id-uuid)\n:ORG_GTD_CAPTURED_AT: %U\n:DOI: %^{DOI}\n:Published: %^{Published?}\n:END:
-          \n- Reason: %^{Reason}
-          \n- Possible group: %^{Group}"
-            :kill-buffer t)
-           ("m" "Meeting"
-            entry  (file ,#'org-gtd-inbox-path)
-            "* Meeting with %^{With}: %?\n:PROPERTIES:\n:ID: %(org-id-uuid)\n:ORG_GTD_CAPTURED_AT: %U\n:END:"
-            :kill-buffer t)
-           ("p" "Paper idea"
-            entry  (file ,#'org-gtd-inbox-path)
-            "* %?\n:PROPERTIES:\n:ID: %(org-id-uuid)\n:ORG_GTD_CAPTURED_AT: %U\n:END:\n- Context: %^{Context}"
-            :kill-buffer t)
-           ("e" "Email to write"
-            entry  (file ,#'org-gtd-inbox-path)
-            "* Email %^{To}: %?  :@email:\n:PROPERTIES:\n:ID: %(org-id-uuid)\n:ORG_GTD_CAPTURED_AT: %U\n:END:"
-            :kill-buffer t)
-           ("d" "Appointment/Deadline"
-            entry  (file ,#'org-gtd-inbox-path)
-            "* %? %^T\n:PROPERTIES:\n:ID: %(org-id-uuid)\n:ORG_GTD_CAPTURED_AT: %U\n:END:"
-            :kill-buffer t)
-           ;; Lands in gcal/<calendar>.org; org-gcal posts it on finalize.
-           ("g" "Google event"
-            entry  (file ,#'my/gcal-capture-target)
-            "* %^{Title}\n:org-gcal:\n%^T\n%?\n:END:"
-            :kill-buffer t)
-           )
-         )
-
-
-
-#+end_src
-
-
-
 
 * Org-cron
 
