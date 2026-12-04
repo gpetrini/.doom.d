@@ -588,8 +588,6 @@ ${abstract}
   )
 
 (setq! denote-directory (expand-file-name "~/Org/"))
-;; org-gcal mirror: not Denote notes (MyOrg#30).
-(setq! denote-excluded-directories-regexp "\\`gcal\\(/\\|\\'\\)")
 
 
 (use-package! citar-denote
@@ -944,10 +942,7 @@ Priority and effort are prompted and omitted when left empty."
            "* TODO %?\nSCHEDULED: %^{When}T\n:PROPERTIES:\n:CREATED: %U\n:END:\n%i"
            :kill-buffer t)
           ("c" "Contact" entry (file my/capture-contact-file)
-           (function my/capture-contact-template) :kill-buffer t)
-          ;; Lands in gcal/<calendar>.org; org-gcal posts it on finalize.
-          ("g" "Google event" entry (file my/gcal-capture-target)
-           "* %^{Title}\n:org-gcal:\n%^T\n%?\n:END:" :kill-buffer t))))
+           (function my/capture-contact-template) :kill-buffer t))))
 
 (defun my/denote-new (type)
   "Create a Denote file of TYPE with its root heading.
@@ -977,12 +972,11 @@ prompted.  Contacts are headings in contacts/, captured with key c."
 (map! :leader :desc "New typed Denote file" "n k" #'my/denote-new)
 
 (defun my/agenda-files (&rest _)
-  "Set `org-agenda-files' to the gcal mirror and the open GTD files (MyOrg#30).
+  "Set `org-agenda-files' to the open GTD files (MyOrg#30).
 GTD files are area, project, ticket and inbox files outside archive/.
 Recomputed before each agenda, so new files need no restart."
   (setq org-agenda-files
-        (append (when (file-directory-p my/gcal-directory) (list my/gcal-directory))
-                (my/denote-files-of-type "area" "project" "ticket" "inbox"))))
+        (my/denote-files-of-type "area" "project" "ticket" "inbox")))
 
 (advice-add 'org-agenda :before #'my/agenda-files)
 (advice-add 'org-agenda-list :before #'my/agenda-files)
@@ -1614,120 +1608,6 @@ Root headings are left alone (project files are archived whole)."
                                 "Effort_ALL" .
                                 "0:05 0:10 0:20 0:30 0:45 1:00 1:30 2:00 2:30 3:00 4:00 5:00 6:00 7:00 8:00")))
  )
-
-(defvar my/gcal-enabled-p (file-exists-p "~/.authinfo.gpg")
-  "Non-nil on machines where the Google credentials are available.")
-
-(defvar my/gcal-directory "~/Org/gcal/"
-  "Directory holding one org file per synced Google calendar.")
-
-(defvar my/gcal-calendars
-  '("personal" "conferences" "teaching" "bureaucracy" "research-groups"
-    "supervisions" "reviews" "research" "meetings" "ysi")
-  "Slugs of the synced calendars.
-Each maps to gcal/<slug>.org and to a `machine gcal:<slug>' line in
-~/.authinfo.gpg holding the calendar ID.")
-
-(defun my/gcal-buffers ()
-  "Buffers visiting a file under `my/gcal-directory'."
-  (seq-filter (lambda (buf)
-                (when-let ((file (buffer-file-name buf)))
-                  (file-in-directory-p file my/gcal-directory)))
-              (buffer-list)))
-
-(defun my/gcal-before-sync (&rest _)
-  "Refuse to sync over unsaved edits; else reload from disk."
-  (dolist (buf (my/gcal-buffers))
-    (when (buffer-modified-p buf)
-      (user-error "org-gcal: save %s before syncing" (buffer-name buf)))
-    (with-current-buffer buf
-      (revert-buffer :ignore-auto :noconfirm :preserve-modes))))
-
-(defun my/gcal-save-after-sync (result)
-  "Save the gcal buffers once the deferred RESULT of a sync settles."
-  (deferred:try result
-    :finally (lambda ()
-               (dolist (buf (my/gcal-buffers))
-                 (with-current-buffer buf
-                   (when (buffer-modified-p) (save-buffer)))))))
-
-(defvar my/gcal-fetch-timer nil
-  "Repeating timer behind `my/gcal-fetch-quietly'.")
-
-(defun my/gcal-fetch-quietly ()
-  "Fetch from Google without pushing, unless it is unsafe to touch the files.
-Gives up silently when a sync is already running or a gcal buffer has unsaved
-edits."
-  (unless (or (bound-and-true-p org-gcal--sync-lock)
-              (seq-some #'buffer-modified-p (my/gcal-buffers)))
-    (org-gcal-sync 'skip-export 'silent)))
-
-(defun my/gcal-capture-target ()
-  "Prompt for a calendar slug and return its file, for the capture template.
-Loads org-gcal so that its capture-finalize hook is in place and the entry
-is posted as soon as the capture ends."
-  (require 'org-gcal)
-  (expand-file-name (concat (completing-read "Calendar: " my/gcal-calendars nil t) ".org")
-                    my/gcal-directory))
-
-(defun my/gcal-capture-action ()
-  "Capture an inbox item whose body links to the event at point."
-  (interactive)
-  (org-back-to-heading t)
-  (let ((org-capture-initial
-         (org-link-make-string (concat "id:" (org-id-get-create))
-                               (org-get-heading t t t t))))
-    (org-capture nil "i")))
-
-(when my/gcal-enabled-p
-  (setq epg-pinentry-mode 'loopback)
-  (after! plstore
-    (setq plstore-encrypt-to
-          (list (epg-sub-key-id
-                 (car (epg-key-sub-key-list
-                       (car (epg-list-keys (epg-make-context 'OpenPGP) nil t))))))))
-  ;; Must be set before org-gcal's load-time provider registration; oauth2-auto
-  ;; is required by org-gcal before that point.
-  (after! oauth2-auto
-    (let ((entry (car (auth-source-search :host "org-gcal" :max 1
-                                          :require '(:user :secret)))))
-      (setq org-gcal-client-id (plist-get entry :user)
-            org-gcal-client-secret (auth-info-password entry)))))
-
-(use-package! org-gcal
-  :when my/gcal-enabled-p
-  :commands (org-gcal-sync org-gcal-fetch org-gcal-sync-buffer
-             org-gcal-post-at-point org-gcal-delete-at-point
-             org-gcal--sync-unlock)
-  :init
-  (map! :map org-mode-map
-        :localleader
-        (:prefix ("G" . "gcal")
-         :desc "Sync"            "G" #'org-gcal-sync
-         :desc "Fetch"           "f" #'org-gcal-fetch
-         :desc "Sync buffer"     "b" #'org-gcal-sync-buffer
-         :desc "Post at point"   "p" #'org-gcal-post-at-point
-         :desc "Delete at point" "d" #'org-gcal-delete-at-point
-         :desc "Capture action"  "c" #'my/gcal-capture-action
-         :desc "Unlock"          "u" #'org-gcal--sync-unlock))
-  :custom
-  (org-gcal-up-days 30)
-  (org-gcal-down-days 120)
-  (org-gcal-strip-html-descriptions t)
-  ;; Match the KILL cancellation keyword; never remove, auto-archive does it.
-  (org-gcal-cancelled-todo-keyword "KILL")
-  (org-gcal-remove-api-cancelled-events nil)
-  :config
-  (setq org-gcal-fetch-file-alist
-        (mapcar (lambda (slug)
-                  (cons (auth-source-pick-first-password :host (concat "gcal:" slug))
-                        (expand-file-name (concat slug ".org") my/gcal-directory)))
-                my/gcal-calendars))
-  ;; Started here, so the first passphrase prompt is always user-initiated.
-  (when my/gcal-fetch-timer (cancel-timer my/gcal-fetch-timer))
-  (setq my/gcal-fetch-timer (run-with-timer 600 600 #'my/gcal-fetch-quietly))
-  (advice-add 'org-gcal-sync :before #'my/gcal-before-sync)
-  (advice-add 'org-gcal-sync :filter-return #'my/gcal-save-after-sync))
 
 (use-package! org-transclusion
   :after org

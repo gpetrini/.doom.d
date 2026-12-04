@@ -1150,8 +1150,6 @@ The following config is necessary to make per-projects files in the server
   )
 
 (setq! denote-directory (expand-file-name "~/Org/"))
-;; org-gcal mirror: not Denote notes (MyOrg#30).
-(setq! denote-excluded-directories-regexp "\\`gcal\\(/\\|\\'\\)")
 
 
 (use-package! citar-denote
@@ -1515,10 +1513,7 @@ Priority and effort are prompted and omitted when left empty."
            "* TODO %?\nSCHEDULED: %^{When}T\n:PROPERTIES:\n:CREATED: %U\n:END:\n%i"
            :kill-buffer t)
           ("c" "Contact" entry (file my/capture-contact-file)
-           (function my/capture-contact-template) :kill-buffer t)
-          ;; Lands in gcal/<calendar>.org; org-gcal posts it on finalize.
-          ("g" "Google event" entry (file my/gcal-capture-target)
-           "* %^{Title}\n:org-gcal:\n%^T\n%?\n:END:" :kill-buffer t))))
+           (function my/capture-contact-template) :kill-buffer t))))
 
 (defun my/denote-new (type)
   "Create a Denote file of TYPE with its root heading.
@@ -1548,12 +1543,11 @@ prompted.  Contacts are headings in contacts/, captured with key c."
 (map! :leader :desc "New typed Denote file" "n k" #'my/denote-new)
 
 (defun my/agenda-files (&rest _)
-  "Set `org-agenda-files' to the gcal mirror and the open GTD files (MyOrg#30).
+  "Set `org-agenda-files' to the open GTD files (MyOrg#30).
 GTD files are area, project, ticket and inbox files outside archive/.
 Recomputed before each agenda, so new files need no restart."
   (setq org-agenda-files
-        (append (when (file-directory-p my/gcal-directory) (list my/gcal-directory))
-                (my/denote-files-of-type "area" "project" "ticket" "inbox"))))
+        (my/denote-files-of-type "area" "project" "ticket" "inbox")))
 
 (advice-add 'org-agenda :before #'my/agenda-files)
 (advice-add 'org-agenda-list :before #'my/agenda-files)
@@ -2237,275 +2231,6 @@ Root headings are left alone (project files are archived whole)."
  )
 
 #+end_src
-
-
-** Gcal sync
-
-Google Calendar is mirrored by org-gcal into =~/Org/gcal/=, one file per
-calendar, each carrying its own =#+CATEGORY= and =#+FILETAGS=.
-The directory is outside git (=.gitignore=) and excluded from Denote; each
-machine fetches its own copy, Google being the source (MyOrg#30).
-`my/agenda-files' adds it to `org-agenda-files'.
-
-Division of responsibility with the GTD files in Denote:
-
-- Appointments (a fixed time agreed with other people) live in Google and in
-  =gcal/=; =org-gcal-sync= is bidirectional inside =gcal/= only.
-- Dated tasks live as =SCHEDULED= headings in the area, project and ticket
-  files and are never pushed to Google. Their repeaters and state log have no
-  counterpart in the Google event model.
-- A fetched event carries no TODO keyword, so the =my-gtd= dblocks never list
-  it; it reaches `org-agenda' through the active timestamp in its =:org-gcal:=
-  drawer.
-- A fetched event is never refiled into a Denote file. org-gcal appends
-  new events as level-1 headings at the end of the target file, and its
-  auto-archive uses `org-archive-location' from whatever file the event sits
-  in. When an event implies work, =, G c= on the event creates its =ID= and
-  opens the inbox capture (=i=) with an =id:= link to the event as body; the
-  gcal files are not Denote notes, so =id:= is the only link form available.
-- The reverse direction is the =g= capture template: it files a heading with
-  an =:org-gcal:= drawer into the chosen =gcal/= file (the file decides the
-  calendar, the drawer timestamp the time). org-gcal itself hooks
-  `org-capture-after-finalize-hook' and `org-after-refile-insert-hook' to
-  post any heading captured or refiled into a file of
-  `org-gcal-fetch-file-alist', so the event is created when the capture is
-  finalised. Those hooks only exist once org-gcal is loaded, which is why the
-  template's target function requires it.
-- org-gcal ships no save-triggered or timer-triggered sync. A save-triggered
-  one is deliberately not added: the sync is asynchronous and lock-guarded, so
-  a save during a sync would fail on the lock, the post-sync save would
-  retrigger it, and every half-typed heading would reach Google and its
-  guests. What runs instead is a fetch-only timer every ten minutes, started
-  when org-gcal loads, that gives up rather than erroring when a sync is
-  running or a =gcal/= buffer is modified. Pushes stay
-  manual (=, G p=) and are ETag-guarded: a push over a stale copy gets HTTP
-  412 and org-gcal then overwrites the local entry with the server version,
-  never the reverse. Fetched entries carry =org-gcal-managed: gcal=, which
-  bulk syncs never push. The residual risk is therefore an edit made in
-  =gcal/= and never posted, not a conflict.
-- Events cancelled in Google are marked =KILL=, the cancellation keyword, and
-  never removed; the auto-archive takes them once they leave the
-  `org-gcal-up-days' window.
-- Classroom calendars (=CE*=, =HO*=) and the contacts birthday calendar are not
-  synced.
-
-Constraints found by reading the source, recorded here so they are not
-rediscovered:
-
-- `org-gcal-sync' is asynchronous and does not save the buffers it writes to;
-  the only `save-buffer' is on the auto-archive path, which runs before the
-  fetch. Left alone, the =gcal/= buffers stay modified until something saves
-  them. The advice below saves them when the deferred settles, and refuses to
-  start a sync from a modified buffer.
-- org-gcal registers its OAuth provider at load time and warns if
-  `org-gcal-client-id' or `org-gcal-client-secret' is nil at that point. The
-  credentials are therefore set in `after!' =oauth2-auto=, which org-gcal
-  requires before that check, so the =authinfo.gpg= file is only decrypted when
-  org-gcal itself loads, not at startup.
-- oauth2-auto keys its tokens by =(calendar-id . provider)=, so the first sync
-  opens one browser authorisation per calendar. This happens once per machine.
-- There is no interactive re-authorisation command. To start over, delete
-  =~/.emacs.d/oauth2-auto.plist=.
-
-*** Secrets
-
-This repository is public, so nothing from the Google account is written here.
-Everything is read from =~/.authinfo.gpg= through auth-source:
-
-: machine org-gcal login <client-id> password <client-secret>
-: machine gcal:personal        login gcal password <calendar-id>
-: machine gcal:conferences     login gcal password <calendar-id>
-: machine gcal:teaching        login gcal password <calendar-id>
-: machine gcal:bureaucracy     login gcal password <calendar-id>
-: machine gcal:research-groups login gcal password <calendar-id>
-: machine gcal:supervisions    login gcal password <calendar-id>
-: machine gcal:reviews         login gcal password <calendar-id>
-: machine gcal:research        login gcal password <calendar-id>
-: machine gcal:meetings        login gcal password <calendar-id>
-: machine gcal:ysi             login gcal password <calendar-id>
-
-The refresh token is stored by oauth2-auto in a plstore encrypted to the first
-secret key in the GPG keyring, so `gpg-agent' caches the passphrase and Emacs
-does not ask for a separate plstore password.
-The whole block is gated on the existence of =~/.authinfo.gpg=, so Doom boots
-unchanged on a machine that has not been set up.
-
-*** Setting up a machine
-
-1. Generate a key and fix the keyring permissions:
-   : gpg --quick-gen-key "<name> <email>" future-default default never
-   : chmod 700 ~/.gnupg
-   =future-default= yields an ed25519 signing key plus a cv25519 encryption
-   subkey. A bare =ed25519= key has no encryption capability and plstore fails
-   with "Unusable public key"; repair one with
-   =gpg --quick-add-key <key-id> cv25519 encr never=.
-   On a second machine, import the existing key instead:
-   : gpg --export-secret-keys --armor <key-id> > key.asc   # on the first machine
-   : gpg --import key.asc && shred -u key.asc               # on the second
-2. Google Cloud console: create a project, enable the Calendar API, create an
-   OAuth client of type "Desktop app", copy the client ID and secret.
-   On a second machine, reuse the same client.
-3. Google Calendar, for each calendar: Settings -> Integrate calendar ->
-   Calendar ID. The primary calendar's ID is the account e-mail.
-4. Write the lines above into =~/.authinfo.gpg= (Emacs encrypts on save when
-   the buffer is visited with =.gpg=). Copy the file as is to a second machine.
-5. Run =org-gcal-fetch= and approve the browser prompt for each calendar.
-6. Make the key passphrase a once-per-login event; every sync opens the
-   plstore and otherwise asks again after gpg-agent's 10-minute default:
-   : printf 'default-cache-ttl 34560000\nmax-cache-ttl 34560000\n' > ~/.gnupg/gpg-agent.conf
-   : gpgconf --reload gpg-agent
-   If =~/.authinfo.gpg= was encrypted symmetrically (Emacs falls back to that
-   when no encryption-capable key exists), re-encrypt it to the key so only
-   one passphrase remains: =(setq epa-file-encrypt-to '("<fingerprint>"))=,
-   then save the file once.
-
-#+begin_src emacs-lisp  :results none
-
-(defvar my/gcal-enabled-p (file-exists-p "~/.authinfo.gpg")
-  "Non-nil on machines where the Google credentials are available.")
-
-(defvar my/gcal-directory "~/Org/gcal/"
-  "Directory holding one org file per synced Google calendar.")
-
-(defvar my/gcal-calendars
-  '("personal" "conferences" "teaching" "bureaucracy" "research-groups"
-    "supervisions" "reviews" "research" "meetings" "ysi")
-  "Slugs of the synced calendars.
-Each maps to gcal/<slug>.org and to a `machine gcal:<slug>' line in
-~/.authinfo.gpg holding the calendar ID.")
-
-(defun my/gcal-buffers ()
-  "Buffers visiting a file under `my/gcal-directory'."
-  (seq-filter (lambda (buf)
-                (when-let ((file (buffer-file-name buf)))
-                  (file-in-directory-p file my/gcal-directory)))
-              (buffer-list)))
-
-(defun my/gcal-before-sync (&rest _)
-  "Refuse to sync over unsaved edits; else reload from disk."
-  (dolist (buf (my/gcal-buffers))
-    (when (buffer-modified-p buf)
-      (user-error "org-gcal: save %s before syncing" (buffer-name buf)))
-    (with-current-buffer buf
-      (revert-buffer :ignore-auto :noconfirm :preserve-modes))))
-
-(defun my/gcal-save-after-sync (result)
-  "Save the gcal buffers once the deferred RESULT of a sync settles."
-  (deferred:try result
-    :finally (lambda ()
-               (dolist (buf (my/gcal-buffers))
-                 (with-current-buffer buf
-                   (when (buffer-modified-p) (save-buffer)))))))
-
-(defvar my/gcal-fetch-timer nil
-  "Repeating timer behind `my/gcal-fetch-quietly'.")
-
-(defun my/gcal-fetch-quietly ()
-  "Fetch from Google without pushing, unless it is unsafe to touch the files.
-Gives up silently when a sync is already running or a gcal buffer has unsaved
-edits."
-  (unless (or (bound-and-true-p org-gcal--sync-lock)
-              (seq-some #'buffer-modified-p (my/gcal-buffers)))
-    (org-gcal-sync 'skip-export 'silent)))
-
-(defun my/gcal-capture-target ()
-  "Prompt for a calendar slug and return its file, for the capture template.
-Loads org-gcal so that its capture-finalize hook is in place and the entry
-is posted as soon as the capture ends."
-  (require 'org-gcal)
-  (expand-file-name (concat (completing-read "Calendar: " my/gcal-calendars nil t) ".org")
-                    my/gcal-directory))
-
-(defun my/gcal-capture-action ()
-  "Capture an inbox item whose body links to the event at point."
-  (interactive)
-  (org-back-to-heading t)
-  (let ((org-capture-initial
-         (org-link-make-string (concat "id:" (org-id-get-create))
-                               (org-get-heading t t t t))))
-    (org-capture nil "i")))
-
-(when my/gcal-enabled-p
-  (setq epg-pinentry-mode 'loopback)
-  (after! plstore
-    (setq plstore-encrypt-to
-          (list (epg-sub-key-id
-                 (car (epg-key-sub-key-list
-                       (car (epg-list-keys (epg-make-context 'OpenPGP) nil t))))))))
-  ;; Must be set before org-gcal's load-time provider registration; oauth2-auto
-  ;; is required by org-gcal before that point.
-  (after! oauth2-auto
-    (let ((entry (car (auth-source-search :host "org-gcal" :max 1
-                                          :require '(:user :secret)))))
-      (setq org-gcal-client-id (plist-get entry :user)
-            org-gcal-client-secret (auth-info-password entry)))))
-
-(use-package! org-gcal
-  :when my/gcal-enabled-p
-  :commands (org-gcal-sync org-gcal-fetch org-gcal-sync-buffer
-             org-gcal-post-at-point org-gcal-delete-at-point
-             org-gcal--sync-unlock)
-  :init
-  (map! :map org-mode-map
-        :localleader
-        (:prefix ("G" . "gcal")
-         :desc "Sync"            "G" #'org-gcal-sync
-         :desc "Fetch"           "f" #'org-gcal-fetch
-         :desc "Sync buffer"     "b" #'org-gcal-sync-buffer
-         :desc "Post at point"   "p" #'org-gcal-post-at-point
-         :desc "Delete at point" "d" #'org-gcal-delete-at-point
-         :desc "Capture action"  "c" #'my/gcal-capture-action
-         :desc "Unlock"          "u" #'org-gcal--sync-unlock))
-  :custom
-  (org-gcal-up-days 30)
-  (org-gcal-down-days 120)
-  (org-gcal-strip-html-descriptions t)
-  ;; Match the KILL cancellation keyword; never remove, auto-archive does it.
-  (org-gcal-cancelled-todo-keyword "KILL")
-  (org-gcal-remove-api-cancelled-events nil)
-  :config
-  (setq org-gcal-fetch-file-alist
-        (mapcar (lambda (slug)
-                  (cons (auth-source-pick-first-password :host (concat "gcal:" slug))
-                        (expand-file-name (concat slug ".org") my/gcal-directory)))
-                my/gcal-calendars))
-  ;; Started here, so the first passphrase prompt is always user-initiated.
-  (when my/gcal-fetch-timer (cancel-timer my/gcal-fetch-timer))
-  (setq my/gcal-fetch-timer (run-with-timer 600 600 #'my/gcal-fetch-quietly))
-  (advice-add 'org-gcal-sync :before #'my/gcal-before-sync)
-  (advice-add 'org-gcal-sync :filter-return #'my/gcal-save-after-sync))
-
-#+end_src
-
-
-** Calfw
-
-#+begin_src emacs-lisp :tangle no
-
-(use-package! calfw-blocks
-  :after calfw
-  )
-
-(defun my-open-calendar ()
-  (interactive)
-  (cfw:open-calendar-buffer
-   :contents-sources
-   (list
-    (cfw:org-create-file-source "TODOS" "~/Dropbox/GTD/Agenda.org" "medium purple")
-    (cfw:org-create-file-source "Tese" "~/PhD/Writings/AB-SFC-SSM-Dot-Com/AB-SFC-SSM-Dot-Com.org" "Orange")
-    (cfw:org-create-file-source "DSGE" "~/Documents/KS_vs_DSGE/KS_vs_DSGE.org" "Green")
-    (cfw:org-create-file-source "Messages" "~/Dropbox/GTD/Messages.org" "Red")
-    (cfw:org-create-file-source "YSI" "~/Dropbox/GTD/YSI.org" "Yellow")
-    (cfw:org-create-file-source "inbox" "~/Dropbox/GTD/inbox.org" "Blue")
-   )
-   :view 'transpose-two-weeks
-   ))
-#+end_src
-
-
-
-
-
 
 
 * Transclusion

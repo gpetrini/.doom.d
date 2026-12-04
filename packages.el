@@ -125,11 +125,9 @@
 (package! eglot-ltex  :recipe (:host github :repo "emacs-languagetool/eglot-ltex"))
 (package! loc-changes :recipe (:branch "main"))
 (package! realgud :recipe (:branch "main"))
-(package! org-gcal)
 (package! org-alert)
 ;; (package! exec-path-from-shell)
 
-(package! calfw-blocks  :recipe (:host github :repo "ml729/calfw-blocks"))
 
 
 (package! eglot-tempel :recipe (:host github :repo "fejfighter/eglot-tempel"))

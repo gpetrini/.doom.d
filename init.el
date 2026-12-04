@@ -239,7 +239,7 @@
        ;;(wanderlust +gmail)
 
        :app
-       calendar
+       ;;calendar
        everywhere
        ;;irc                     ; how neckbeards socialize
        (rss +org)                ; emacs as an RSS reader
