@@ -1611,6 +1611,104 @@ Root headings are left alone (project files are archived whole)."
                             collect (list (my/gtd--item-link item) (car b)
                                           (my/gtd--name (plist-get item :project)))))))
 
+;; MyOrg#39 Visão engage sobre Denote: live org-agenda analogous to
+;; org-gtd-engage over `my/agenda-files' (no file, no git).
+
+(defconst my/gtd--agenda-prefix
+  '((agenda . " %-21(my/gtd--agenda-title)%?-12t% s")
+    (todo . " %-21(my/gtd--agenda-title)")
+    (tags . " %-21(my/gtd--agenda-title)"))
+  "Agenda prefix: Denote title of the entry's file instead of the category.")
+
+(defconst my/gtd--by-area '((:auto-map my/gtd--agenda-area))
+  "org-super-agenda groups: one group per area.")
+
+(defun my/gtd--agenda-title ()
+  "Denote title of the file of the entry being formatted (empty on time-grid lines)."
+  (let ((file (buffer-file-name (buffer-base-buffer))))
+    (if file
+        (truncate-string-to-width (denote-retrieve-title-or-filename file 'org) 20 nil nil "…")
+      "")))
+
+(defun my/gtd--area-of-point ()
+  "Area file of the heading at point, resolved as in `my/gtd--item'."
+  (let* ((file (buffer-file-name (buffer-base-buffer)))
+         (kw (denote-extract-keywords-from-path file))
+         (project (cond ((member "project" kw) file)
+                        ((car (my/gtd--link-file (org-entry-get nil "PROJECT" t)))))))
+    (cond ((member "area" kw) file)
+          ((car (my/gtd--link-file (org-entry-get nil "AREA" t))))
+          (project (car (my/gtd--link-file (my/gtd--root-prop project "AREA")))))))
+
+(defun my/gtd--agenda-area (item)
+  "org-super-agenda :auto-map key: Denote title of the area of agenda ITEM."
+  (let ((marker (or (get-text-property 0 'org-hd-marker item)
+                    (get-text-property 0 'org-marker item))))
+    (or (and marker
+             (org-with-point-at marker
+               (let ((area (my/gtd--area-of-point)))
+                 (and area (denote-retrieve-title-or-filename area 'org)))))
+        "Sem área")))
+
+(defun my/gtd--skip-hidden ()
+  "Skip someday and future-tickler subtrees, as the overview does."
+  (when (my/gtd--hidden-p)
+    (save-excursion (org-end-of-subtree t) (point))))
+
+(defun my/gtd--skip-agenda ()
+  "Skip tickler, WAIT and someday entries in the day block.
+Tickler and WAIT have their own blocks; someday is hidden as in the overview."
+  (when (or (equal (org-entry-get nil "TICKLER") "t")
+            (equal (org-get-todo-state) "WAIT")
+            (member "someday" (org-get-tags)))
+    (save-excursion (outline-next-heading) (point))))
+
+(after! org-agenda
+  (add-to-list
+   'org-agenda-custom-commands
+   '("g" "GTD engage (MyOrg#39)"
+     ((agenda "" ((org-agenda-span 'day)
+                  (org-agenda-overriding-header "Agenda do dia")
+                  (org-agenda-skip-function #'my/gtd--skip-agenda)))
+      (tags-todo "TICKLER=\"t\"+SCHEDULED<=\"<today>\""
+                 ((org-agenda-overriding-header "Tickler")))
+      (tags-todo "TODO=\"WAIT\"+SCHEDULED<=\"<today>\""
+                 ((org-agenda-overriding-header "Delegados a cobrar")))
+      (todo "NEXT" ((org-agenda-overriding-header "NEXT por área")
+                    (org-agenda-skip-function #'my/gtd--skip-hidden)
+                    (org-super-agenda-groups my/gtd--by-area)))
+      (todo "STRT" ((org-agenda-overriding-header "Em andamento (STRT)"))))
+     ((org-agenda-prefix-format my/gtd--agenda-prefix)))))
+
+(defun my/gtd-engage ()
+  "Live engage view over the GTD files (MyOrg#39)."
+  (interactive)
+  (org-agenda nil "g"))
+
+(defun my/gtd-engage-tagged (tag)
+  "NEXT items with context TAG, grouped by area (as `org-gtd-engage-tagged')."
+  (interactive (list (completing-read "Contexto: " (mapcar #'car org-tag-alist) nil t)))
+  (let ((org-agenda-custom-commands
+         `(("G" ,(concat "NEXT " tag) tags-todo ,(concat tag "/NEXT")
+            ((org-agenda-prefix-format my/gtd--agenda-prefix)
+             (org-agenda-skip-function #'my/gtd--skip-hidden)
+             (org-super-agenda-groups my/gtd--by-area))))))
+    (org-agenda nil "G")))
+
+(defun my/gtd-overview ()
+  "Open the GTD overview and refresh its dblocks, without saving (MyOrg#25)."
+  (interactive)
+  (let ((file (car (denote-directory-files "--overview__overview\\.org\\'" nil t "/archive/"))))
+    (unless file (user-error "No --overview__overview file in denote-directory"))
+    (find-file file)
+    (org-update-all-dblocks)))
+
+(map! :leader
+      (:prefix ("o g" . "GTD")
+       :desc "Engage" "e" #'my/gtd-engage
+       :desc "Engage by context" "t" #'my/gtd-engage-tagged
+       :desc "Overview" "o" #'my/gtd-overview))
+
 (use-package! org-timeblock
   :after org-agenda
   )
