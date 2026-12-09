@@ -1530,6 +1530,9 @@ Contacts are headings in contacts/, captured with key c."
   (let* ((title (denote-title-prompt))
          (keywords (delete-dups (cons (if (equal type "supervision") "project" type)
                                       (denote-keywords-prompt))))
+         (parent (and (equal type "ticket") (my/denote-pick "Area or project: " "area" "project")))
+         ;; Short ticket number as Denote signature, per project or area.
+         (signature (and parent (my/ticket-next-number (denote-retrieve-filename-identifier parent))))
          (created (format ":CREATED: %s\n" (format-time-string (org-time-stamp-format t t))))
          (root
           (pcase type
@@ -1539,16 +1542,23 @@ Contacts are headings in contacts/, captured with key c."
                      (my/denote-link-string (my/denote-pick "Area: " "area"))))
             ("supervision" (my/supervision-root title created))
             ("ticket"
-             (let ((parent (my/denote-pick "Area or project: " "area" "project")))
-               (format "* TODO %s\n:PROPERTIES:\n%s:%s: %s\n:END:\n" title created
-                       (if (member "project" (denote-extract-keywords-from-path parent))
-                           "PROJECT" "AREA")
-                       (my/denote-link-string parent))))
+             (format "* TODO %s\n:PROPERTIES:\n%s:%s: %s\n:END:\n" title created
+                     (if (member "project" (denote-extract-keywords-from-path parent))
+                         "PROJECT" "AREA")
+                     (my/denote-link-string parent)))
             ("meeting" (format "* %s\n:PROPERTIES:\n%s:END:\n" title created))))
          (denote-templates (cons (cons 'my-root root) denote-templates)))
     (denote title keywords 'org
             (and (equal type "supervision") (expand-file-name "supervisions/" (denote-directory)))
-            nil 'my-root)))
+            nil 'my-root signature)))
+
+(defun my/ticket-next-number (id)
+  "Next ticket number of the project or area ID, by ~/Org/scripts/tickets."
+  (with-temp-buffer
+    (unless (zerop (call-process (expand-file-name "~/Org/scripts/tickets") nil
+                                 (list t nil) nil "next" "--project" id))
+      (user-error "tickets next failed for %s" id))
+    (string-trim (buffer-string))))
 
 (map! :leader :desc "New typed Denote file" "n k" #'my/denote-new)
 
