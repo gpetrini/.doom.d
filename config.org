@@ -2325,6 +2325,106 @@ Tickler and WAIT have their own blocks; someday is hidden as in the overview."
        :desc "Overview" "o" #'my/gtd-overview))
 #+end_src
 
+*** Pareceres no Reviews (MyOrg#33)
+#+begin_src emacs-lisp
+;; MyOrg#33 Pareceres como projetos no Reviews.
+;; Design: MyOrg#23 Estruturas de leitura, pareceres e orientações.
+;; One _project per review inside its folder of ~/Documents/Reviews/, with
+;; :REVIEW_ID:.  REGISTRY.org (local, untracked) maps ID -> folder -> year:
+;; folder names are irregular, so the year comes from there, not from the path.
+;;
+;;   #+BEGIN: my-reviews :kind journal    reviews outside Defenses/
+;;   #+BEGIN: my-reviews :kind defenses   theses committee reports (Defenses/)
+
+(defvar my/reviews-root (expand-file-name "~/Documents/Reviews/"))
+
+(defun my/reviews--registry-file () (expand-file-name "REGISTRY.org" my/reviews-root))
+
+(defun my/reviews--registry ()
+  "Rows (ID FOLDER YEAR) of the table in REGISTRY.org."
+  (with-temp-buffer
+    (insert-file-contents (my/reviews--registry-file))
+    (cl-loop for line in (split-string (buffer-string) "\n")
+             for cells = (mapcar #'string-trim (split-string line "|" t))
+             when (and (string-prefix-p "|" line) (= (length cells) 3)
+                       (string-match-p "\\`\\(R[0-9]+\\|D-[0-9a-f]+\\)\\'" (car cells)))
+             collect cells)))
+
+(defun my/reviews--folder (file)
+  "FILE's folder relative to `my/reviews-root', without trailing slash."
+  (directory-file-name (file-relative-name (file-name-directory file) my/reviews-root)))
+
+(defun my/reviews--projects ()
+  "_project files under `my/reviews-root'."
+  (seq-filter (lambda (f) (string-prefix-p my/reviews-root (expand-file-name f)))
+              (my/denote-files-of-type "project")))
+
+(defun my/reviews-new-project (dir)
+  "Create the _project of the review in DIR, a folder of `my/reviews-root'.
+The ID comes from REGISTRY.org; a journal folder absent from it gets the
+next free Rnn, appended to the registry.  Defense IDs come from
+/monografia-preparar, so a Defenses/ folder must already be registered."
+  (interactive (list (read-directory-name "Review folder: " my/reviews-root nil t)))
+  (let* ((dir (file-name-as-directory (expand-file-name dir)))
+         (folder (directory-file-name (file-relative-name dir my/reviews-root)))
+         (rows (my/reviews--registry))
+         (row (seq-find (lambda (r) (equal (nth 1 r) folder)) rows)))
+    (unless (string-prefix-p my/reviews-root dir)
+      (user-error "%s is outside %s" dir my/reviews-root))
+    (when (seq-find (lambda (f) (equal (my/reviews--folder f) folder)) (my/reviews--projects))
+      (user-error "%s already has a _project" folder))
+    (unless row
+      (when (string-prefix-p "Defenses/" folder)
+        (user-error "%s is not in REGISTRY.org; run /monografia-preparar first" folder))
+      (let* ((n (1+ (apply #'max 0 (mapcar (lambda (r) (if (string-match "\\`R\\([0-9]+\\)\\'" (car r))
+                                                           (string-to-number (match-string 1 (car r))) 0))
+                                           rows))))
+             (id (format "R%02d" n))
+             (year (read-string "Year: " (format-time-string "%Y"))))
+        (unless (y-or-n-p (format "Register %s as %s (%s)? " folder id year)) (user-error "Aborted"))
+        (with-current-buffer (find-file-noselect (my/reviews--registry-file))
+          (goto-char (point-min))
+          (re-search-forward (format "^| %s .*\n" (regexp-quote (car (car (last rows))))))
+          (insert (format "| %s | %s | %s |\n" id folder year))
+          (forward-line -1)
+          (org-table-align)
+          (save-buffer))
+        (setq row (list id folder year))))
+    (let* ((id (car row))
+           (title (if (string-prefix-p "D-" id) (concat "Parecer de monografia " id) (concat "Parecer " id)))
+           (root (format "* TODO %s\n:PROPERTIES:\n:CREATED: %s\n:AREA: %s\n:REVIEW_ID: %s\n:END:\n"
+                         title (format-time-string (org-time-stamp-format t t))
+                         (my/denote-link-string
+                          (car (denote-directory-files "--reviews__area\\.org\\'" nil t))) id))
+           (denote-templates (cons (cons 'my-root root) denote-templates)))
+      (denote title '("project") 'org dir nil 'my-root)
+      (save-buffer))))
+
+(defun org-dblock-write:my-reviews (params)
+  "Table of the review _projects of :kind journal or defenses (MyOrg#33)."
+  (let* ((start (point))
+         (defenses (eq (plist-get params :kind) 'defenses))
+         (years (mapcar (lambda (r) (cons (car r) (nth 2 r))) (my/reviews--registry)))
+         rows)
+    (dolist (f (my/reviews--projects))
+      (let* ((folder (my/reviews--folder f))
+             (parts (split-string folder "/"))
+             (id (or (my/gtd--root-prop f "REVIEW_ID") "?")))
+        (when (eq defenses (equal (car parts) "Defenses"))
+          (push (list (format "[[denote:%s][%s]]" (denote-retrieve-filename-identifier f) id)
+                      (or (cdr (assoc id years)) "?")
+                      (if defenses (nth 1 parts) (car parts))
+                      (or (my/gtd--heading-state f nil) "")
+                      (replace-regexp-in-string "\\`\\(....\\)\\(..\\)\\(..\\).*" "\\1-\\2-\\3"
+                                                (denote-retrieve-filename-identifier f)))
+                rows))))
+    (my/gtd--table (list "ID" "Ano" (if defenses "Tipo" "Periódico") "Estado" "Criado")
+                   (sort rows (lambda (a b) (if (equal (nth 1 a) (nth 1 b))
+                                                (string< (nth 0 a) (nth 0 b))
+                                              (string< (nth 1 a) (nth 1 b))))))
+    (while (and (> (point) start) (eq (char-before) ?\n)) (delete-char -1))))
+#+end_src
+
 ** Org-timeblock
 
 #+begin_src emacs-lisp
