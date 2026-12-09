@@ -951,12 +951,14 @@ Priority and effort are prompted and omitted when left empty."
 
 (defun my/denote-new (type)
   "Create a Denote file of TYPE with its root heading.
-TYPE is one of area, project, ticket or meeting; further keywords are
-prompted.  Contacts are headings in contacts/, captured with key c."
+TYPE is one of area, project, supervision, ticket or meeting; further
+keywords are prompted.  A supervision is a _project in supervisions/ (MyOrg#34).
+Contacts are headings in contacts/, captured with key c."
   (interactive
-   (list (completing-read "Type: " '("area" "project" "ticket" "meeting") nil t)))
+   (list (completing-read "Type: " '("area" "project" "supervision" "ticket" "meeting") nil t)))
   (let* ((title (denote-title-prompt))
-         (keywords (delete-dups (cons type (denote-keywords-prompt))))
+         (keywords (delete-dups (cons (if (equal type "supervision") "project" type)
+                                      (denote-keywords-prompt))))
          (created (format ":CREATED: %s\n" (format-time-string (org-time-stamp-format t t))))
          (root
           (pcase type
@@ -964,6 +966,7 @@ prompted.  Contacts are headings in contacts/, captured with key c."
             ("project"
              (format "* TODO %s\n:PROPERTIES:\n%s:AREA: %s\n:END:\n" title created
                      (my/denote-link-string (my/denote-pick "Area: " "area"))))
+            ("supervision" (my/supervision-root title created))
             ("ticket"
              (let ((parent (my/denote-pick "Area or project: " "area" "project")))
                (format "* TODO %s\n:PROPERTIES:\n%s:%s: %s\n:END:\n" title created
@@ -972,7 +975,9 @@ prompted.  Contacts are headings in contacts/, captured with key c."
                        (my/denote-link-string parent))))
             ("meeting" (format "* %s\n:PROPERTIES:\n%s:END:\n" title created))))
          (denote-templates (cons (cons 'my-root root) denote-templates)))
-    (denote title keywords 'org nil nil 'my-root)))
+    (denote title keywords 'org
+            (and (equal type "supervision") (expand-file-name "supervisions/" (denote-directory)))
+            nil 'my-root)))
 
 (map! :leader :desc "New typed Denote file" "n k" #'my/denote-new)
 
@@ -1805,6 +1810,88 @@ next free Rnn, appended to the registry.  Defense IDs come from
                    (sort rows (lambda (a b) (if (equal (nth 1 a) (nth 1 b))
                                                 (string< (nth 0 a) (nth 0 b))
                                               (string< (nth 1 a) (nth 1 b))))))
+    (while (and (> (point) start) (eq (char-before) ?\n)) (delete-char -1))))
+
+;; MyOrg#34 Orientações como projetos.
+;; Design: MyOrg#23 Estruturas de leitura, pareceres e orientações.
+;; One _project per student and level in ~/Org/supervisions/, created by
+;; `my/denote-new' type supervision.  :STUDENT: links the contact heading;
+;; :RECORD: links the DossIE record (denote:ID::#CUSTOM_ID, CUSTOM_ID = its
+;; :ID:), the source of role, level and start.
+;;
+;;   #+BEGIN: my-supervisions    history per student (area Supervision)
+
+(defconst my/supervision-tags '("orientacao" "coorientacao" "supervisao_posdoc")
+  "DossIE record tags of a supervision.")
+
+(defun my/supervision--records-file ()
+  (car (denote-directory-files "--orientacao-bancas__registros\\.org\\'")))
+
+(defun my/supervision-record-links ()
+  "Alist of (TITLE . LINK) for the DossIE supervision records with CUSTOM_ID."
+  (let ((file (my/supervision--records-file)) links)
+    (with-current-buffer (find-file-noselect file)
+      (org-map-entries
+       (lambda ()
+         (let ((title (substring-no-properties (org-get-heading t t t t)))
+               (cid (org-entry-get nil "CUSTOM_ID")))
+           (when (and cid (seq-intersection (org-get-tags nil t) my/supervision-tags))
+             (push (cons title (format "[[denote:%s::#%s][%s]]"
+                                       (denote-retrieve-filename-identifier file) cid title))
+                   links))))
+       "LEVEL=1"))
+    (nreverse links)))
+
+(defun my/supervision-root (title created)
+  "Root heading of a supervision _project, prompting :STUDENT: and :RECORD:."
+  (let* ((records (cons '("(sem registro)" . "") (my/supervision-record-links)))
+         (record (cdr (assoc (completing-read "DossIE record: " records nil t) records))))
+    (format "* TODO %s\n:PROPERTIES:\n%s:AREA: %s\n:STUDENT: %s\n:RECORD: %s\n:END:\n"
+            title created
+            (my/denote-link-string (car (denote-directory-files "--supervision__area\\.org\\'" nil t)))
+            (my/contact-pick "Student: ") record)))
+
+(defun my/supervision--record (link)
+  "Plist (:role :level :start) of the DossIE record LINK points to, or nil."
+  (when (and link (string-match "denote:\\([0-9T]+\\)::#\\([^]]+\\)" link))
+    (let* ((cid (match-string 2 link))
+           (file (denote-get-path-by-id (match-string 1 link))))
+      (when file
+        (with-current-buffer (find-file-noselect file)
+          (org-with-wide-buffer
+           (let ((pos (org-find-property "CUSTOM_ID" cid)))
+             (when pos
+               (goto-char pos)
+               (list :role (car (seq-intersection (org-get-tags nil t) my/supervision-tags))
+                     :level (org-entry-get nil "NIVEL")
+                     :start (org-entry-get nil "INICIO"))))))))))
+
+(defun my/supervision--link-desc (link)
+  (if (and link (string-match "\\]\\[\\(.*\\)\\]\\]" link)) (match-string 1 link) (or link "?")))
+
+(defun org-dblock-write:my-supervisions (_params)
+  "History of supervision _projects (those with :STUDENT:), archive/ included."
+  (let ((start (point)) rows)
+    (dolist (f (denote-directory-files "__\\(?:[[:alnum:]]+_\\)*project[_.]" nil t "/tests/"))
+      (let ((student (my/gtd--root-prop f "STUDENT")))
+        (when student
+          (let* ((link (my/gtd--root-prop f "RECORD"))
+                 (rec (my/supervision--record link))
+                 (unk (if (and link (not (string-empty-p link))) "?" "")))
+            (push (list (my/supervision--link-desc student)
+                        (my/denote-link-string f)
+                        (or (plist-get rec :role) unk)
+                        (let ((v (plist-get rec :level))) (if (and v (not (string-empty-p v))) v unk))
+                        (let ((d (plist-get rec :start)))
+                          (if (and d (string-match "[0-9-]\\{10\\}" d)) (match-string 0 d) unk))
+                        (or (my/gtd--heading-state f nil) "")
+                        (let ((d (my/gtd--root-prop f "DEADLINE")))
+                          (if (and d (string-match "[0-9-]\\{10\\}" d)) (match-string 0 d) "")))
+                  rows)))))
+    (my/gtd--table '("Orientando" "Projeto" "Papel" "Nível" "Início" "Estado" "Defesa")
+                   (sort rows (lambda (a b) (if (equal (car a) (car b))
+                                                (string< (nth 4 a) (nth 4 b))
+                                              (string< (car a) (car b))))))
     (while (and (> (point) start) (eq (char-before) ?\n)) (delete-char -1))))
 
 (use-package! org-timeblock
