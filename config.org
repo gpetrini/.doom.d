@@ -1381,10 +1381,10 @@ Pode ser chamado no Dired sobre um arquivo, ou num buffer PDF, ou a partir de `~
 ;;;; Captures and typed Denote files (MyOrg#16 Catálogo de captures)
 
 (defun my/denote-files-of-type (&rest types)
-  "Return Denote files outside archive/ whose keywords include one of TYPES."
+  "Return Denote files outside archive/ and tests/ whose keywords include one of TYPES."
   (denote-directory-files
    (format "__\\(?:[[:alnum:]]+_\\)*%s[_.]" (regexp-opt types))
-   nil t "/archive/"))
+   nil t "/\\(?:archive\\|tests\\)/"))
 
 (defun my/denote-pick (prompt &rest types)
   "Prompt with PROMPT for a Denote file of one of TYPES; return its path."
@@ -1992,7 +1992,8 @@ items are dropped unless KEEP-HIDDEN."
 
 (defun my/gtd--archived-files ()
   "Project and ticket files inside archive/."
-  (seq-filter (lambda (f) (string-match-p "/archive/" f))
+  (seq-filter (lambda (f) (and (string-match-p "/archive/" f)
+                               (not (string-match-p "/tests/" f))))
               (denote-directory-files
                (format "__\\(?:[[:alnum:]]+_\\)*%s[_.]" (regexp-opt my/gtd--archive-types))
                nil t)))
