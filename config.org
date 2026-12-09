@@ -1530,10 +1530,17 @@ Contacts are headings in contacts/, captured with key c."
   (let* ((title (denote-title-prompt))
          (keywords (delete-dups (cons (if (equal type "supervision") "project" type)
                                       (denote-keywords-prompt))))
-         (parent (and (equal type "ticket") (my/denote-pick "Area or project: " "area" "project")))
+         (parent (and (member type '("ticket" "meeting"))
+                      (my/denote-pick "Area or project: " "area" "project")))
          ;; Short ticket number as Denote signature, per project or area.
-         (signature (and parent (my/ticket-next-number (denote-retrieve-filename-identifier parent))))
+         (signature (and (equal type "ticket")
+                         (my/ticket-next-number (denote-retrieve-filename-identifier parent))))
          (created (format ":CREATED: %s\n" (format-time-string (org-time-stamp-format t t))))
+         (belongs (and parent
+                       (format ":%s: %s\n"
+                               (if (member "project" (denote-extract-keywords-from-path parent))
+                                   "PROJECT" "AREA")
+                               (my/denote-link-string parent))))
          (root
           (pcase type
             ("area" (format "* %s\n:PROPERTIES:\n%s:END:\n" title created))
@@ -1541,12 +1548,9 @@ Contacts are headings in contacts/, captured with key c."
              (format "* TODO %s\n:PROPERTIES:\n%s:AREA: %s\n:END:\n" title created
                      (my/denote-link-string (my/denote-pick "Area: " "area"))))
             ("supervision" (my/supervision-root title created))
-            ("ticket"
-             (format "* TODO %s\n:PROPERTIES:\n%s:%s: %s\n:END:\n" title created
-                     (if (member "project" (denote-extract-keywords-from-path parent))
-                         "PROJECT" "AREA")
-                     (my/denote-link-string parent)))
-            ("meeting" (format "* %s\n:PROPERTIES:\n%s:END:\n" title created))))
+            ("ticket" (format "* TODO %s\n:PROPERTIES:\n%s%s:END:\n" title created belongs))
+            ;; Meeting belongs to an area or project too, without TODO keyword.
+            ("meeting" (format "* %s\n:PROPERTIES:\n%s%s:END:\n" title created belongs))))
          (denote-templates (cons (cons 'my-root root) denote-templates)))
     (denote title keywords 'org
             (and (equal type "supervision") (expand-file-name "supervisions/" (denote-directory)))
