@@ -587,7 +587,12 @@ ${abstract}
   :after denote
   )
 
-(setq! denote-directory (expand-file-name "~/Org/"))
+;; MyOrg#32: ~/Org first, since `(denote-directory)' returns the car
+;; (archive, contacts, new files). DossIE docs/ (ADRs, research notes) stay
+;; out of prompts; nothing links to them with denote:.
+(setq! denote-directory (mapcar #'expand-file-name
+                                '("~/Org/" "~/Documents/Reviews/" "~/Documents/DossIE/"))
+       denote-excluded-files-regexp "/Documents/DossIE/docs/")
 
 
 (use-package! citar-denote
@@ -740,9 +745,9 @@ Pode ser chamado no Dired sobre um arquivo, ou num buffer PDF, ou a partir de `~
      ((and buffer-file-name (string-equal (file-name-extension buffer-file-name) "pdf"))
       buffer-file-name)
      (t
-      (let ((inbox-dir (expand-file-name "inbox/" denote-directory)))
+      (let ((inbox-dir (expand-file-name "inbox/" (denote-directory))))
         (read-file-name "Selecione a nota PDF para Refile: "
-                        (if (file-directory-p inbox-dir) inbox-dir denote-directory)
+                        (if (file-directory-p inbox-dir) inbox-dir (denote-directory))
                         nil t))))))
   (unless (and file (file-exists-p file))
     (user-error "Nenhum arquivo PDF válido fornecido"))
@@ -758,7 +763,7 @@ Pode ser chamado no Dired sobre um arquivo, ou num buffer PDF, ou a partir de `~
          (raw-keywords (plist-get meta :keywords))
          (default-keywords (if raw-keywords (string-join raw-keywords ",") "meeting"))
          (keywords (denote-keywords-prompt "Palavras-chave: " default-keywords))
-         (target-dir (file-name-as-directory (expand-file-name dest denote-directory)))
+         (target-dir (file-name-as-directory (expand-file-name dest (denote-directory))))
          (date-val (let ((raw-date (plist-get meta :date)))
                      (if (and raw-date (not (string-empty-p raw-date)))
                          raw-date
@@ -1373,6 +1378,10 @@ items are dropped unless KEEP-HIDDEN."
 (defun my/gtd--archive-dir ()
   (expand-file-name "archive/" (denote-directory)))
 
+(defun my/gtd--in-org-p (file)
+  "Non-nil if FILE is under the first Denote directory (~/Org), MyOrg#32."
+  (file-in-directory-p file (denote-directory)))
+
 (defun my/gtd--archived-files ()
   "Project and ticket files inside archive/."
   (seq-filter (lambda (f) (string-match-p "/archive/" f))
@@ -1415,6 +1424,8 @@ CLOSED-DAYS is the age in days of the CLOSED timestamp, or nil."
   (interactive)
   (let ((file (or file (buffer-file-name) (user-error "Buffer is not visiting a file"))))
     (my/gtd--archive-check-type file)
+    (unless (my/gtd--in-org-p file)
+      (user-error "Only files under %s are archived" (denote-directory)))
     (when (string-match-p "/archive/" file) (user-error "Already archived"))
     (unless (or (my/gtd--closed-p (car (my/gtd--root-closure file)))
                 (yes-or-no-p "Root heading is not DONE/KILL; archive anyway? "))
@@ -1473,7 +1484,8 @@ Root headings are left alone (project files are archived whole)."
   "((FILE STATE DAYS) ...) for closed project/ticket files outside archive/."
   (cl-loop for f in (apply #'my/denote-files-of-type my/gtd--archive-types)
            for (state . days) = (my/gtd--root-closure f)
-           when (my/gtd--closed-p state) collect (list f state days)))
+           when (and (my/gtd--closed-p state) (my/gtd--in-org-p f))
+           collect (list f state days)))
 
 (defun my/gtd--archived-open ()
   "((FILE STATE) ...) for archived files whose root is not DONE/KILL."
@@ -2291,7 +2303,7 @@ heading.  All prompts come before any change, so C-g leaves nothing behind."
                '("D" "DossIE: registro" entry
                  (file (lambda ()
                          (car (directory-files "~/Documents/DossIE" t
-                                               "--inbox-de-registros__inbox\\.org\\'"))))
+                                               "--inbox-de-registros__triagem\\.org\\'"))))
                  "* PENDENTE %^{Título} %^g\n:PROPERTIES:\n:ID: %(org-id-uuid)\n:CREATED: %U\n:VINCULO: unicamp\n:INICIO: %^u\n:FIM:\n:END:\n%?"
                  :empty-lines 1)
                t))
