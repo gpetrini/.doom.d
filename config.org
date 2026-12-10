@@ -3485,7 +3485,8 @@ heading.  All prompts come before any change, so C-g leaves nothing behind."
 
   (map!
    :leader
-   (:prefix ("n" . "notes")
+   ;; Plain "n": a (KEY . DESC) prefix here, run late, replaced the whole SPC n map.
+   (:prefix "n"
 
     :desc "Paper dashboard"
     "D" #'my/org-ql-paper-dashboard
