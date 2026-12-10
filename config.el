@@ -44,32 +44,16 @@
     (ox-extras-activate '(latex-header-blocks ignore-headlines)))
   (setq org-indirect-buffer-display 'dedicated-frame)
 
+  ;; GTD vocabulary (MyOrg#12); a single sequence, so S-left/right cycle only these.
   (setq org-todo-keywords
         '((sequence
            "TODO(t)"  ; A task that needs doing & is ready to do
-           "NEXT(n)"  ; Next actinable task
-           "LOOP(r)"  ; A recurring task
+           "NEXT(n)"  ; Next actionable task
            "STRT(s)"  ; A task that is in progress
            "WAIT(w)"  ; Something external is holding up this task
-           "HOLD(h)"  ; This task is paused/on hold because of me
-           "IDEA(i)"  ; An unconfirmed and unapproved task or notion
            "|"
            "DONE(d)"  ; Task successfully completed
-           "KILL(k)") ; Task was cancelled, aborted, or is no longer applicable
-          (sequence
-           "[ ](T)"   ; A task that needs doing
-           "[-](S)"   ; Task is in progress
-           "[?](W)"   ; Task is being held up or paused
-           "|"
-           "[X](D)")  ; Task was completed
-          (sequence
-           "TODO(t)"
-           "NEXT(n)"
-           "WAIT(w)"  ; Something external is holding up this task
-           "|"
-           "DONE(D)"
-           "KILL(k)")
-          )) ;; GTD
+           "KILL(k)"))) ; Task was cancelled, aborted, or is no longer applicable
   )
 ;; (after! org
 ;;   (setq org-highlight-latex-and-related nil)
