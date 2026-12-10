@@ -48,12 +48,14 @@
   (setq org-todo-keywords
         '((sequence
            "TODO(t)"  ; A task that needs doing & is ready to do
-           "NEXT(n)"  ; Next actionable task
+           "NEXT(n!)" ; Next actionable task; entry time logged
            "STRT(s)"  ; A task that is in progress
            "WAIT(w)"  ; Something external is holding up this task
            "|"
            "DONE(d)"  ; Task successfully completed
            "KILL(k)"))) ; Task was cancelled, aborted, or is no longer applicable
+  ;; State-change notes (NEXT's "!") go to a LOGBOOK drawer, not the body.
+  (setq org-log-into-drawer t)
   )
 ;; (after! org
 ;;   (setq org-highlight-latex-and-related nil)
