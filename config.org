@@ -1506,6 +1506,13 @@ Priority and effort are prompted and omitted when left empty."
           ("c" "Contact" entry (file my/capture-contact-file)
            (function my/capture-contact-template) :kill-buffer t))))
 
+(defvar my/gtd-project-blocks
+  (concat "\n** Itens abertos\n#+BEGIN: my-gtd :view project\n#+END:\n"
+          "\n** Tickets\n#+BEGIN: my-gtd :view members\n#+END:\n"
+          "\n** Reuniões\n#+BEGIN: my-gtd :view members :type \"meeting\"\n#+END:\n")
+  "Views of a project's own items, tickets and meetings, appended to new
+project and supervision files (update with C-c C-x C-u).")
+
 (defun my/denote-new (type)
   "Create a Denote file of TYPE with its root heading.
 TYPE is one of area, project, supervision, ticket or meeting; further
@@ -1534,11 +1541,8 @@ Contacts are headings in contacts/, captured with key c."
              (concat
               (format "* TODO %s\n:PROPERTIES:\n%s:AREA: %s\n:END:\n" title created
                       (my/denote-link-string (my/denote-pick "Area: " "area")))
-              ;; Views of the project's own items, tickets and meetings (C-c C-x C-u).
-              "\n** Itens abertos\n#+BEGIN: my-gtd :view project\n#+END:\n"
-              "\n** Tickets\n#+BEGIN: my-gtd :view members\n#+END:\n"
-              "\n** Reuniões\n#+BEGIN: my-gtd :view members :type \"meeting\"\n#+END:\n"))
-            ("supervision" (my/supervision-root title created))
+              my/gtd-project-blocks))
+            ("supervision" (concat (my/supervision-root title created) my/gtd-project-blocks))
             ("ticket" (format "* TODO %s\n:PROPERTIES:\n%s%s:END:\n" title created belongs))
             ;; Meeting belongs to an area or project too, without TODO keyword.
             ("meeting" (format "* %s\n:PROPERTIES:\n%s%s:END:\n" title created belongs))))
