@@ -979,7 +979,55 @@ Contacts are headings in contacts/, captured with key c."
       (user-error "tickets next failed for %s" id))
     (string-trim (buffer-string))))
 
+(defun my/denote-retype (type parent)
+  "Make the current Denote file a TYPE that belongs to PARENT.
+TYPE is ticket, project or meeting; PARENT is an area or project (an
+area for a project).  Updates the type keyword, the root heading
+\(:PROJECT:/:AREA:, TODO keyword: none for a meeting) and the ticket
+number: kept only by a ticket that stays in the same area or project,
+next number of PARENT for a ticket otherwise, removed for other types."
+  (interactive
+   (let ((type (completing-read "New type: " '("ticket" "project" "meeting") nil t)))
+     (list type (if (equal type "project")
+                    (my/denote-pick "Area: " "area")
+                  (my/denote-pick "Area or project: " "area" "project")))))
+  (let* ((file (or (buffer-file-name) (user-error "Buffer is not visiting a file")))
+         (old-kw (or (denote-extract-keywords-from-path file) '()))
+         (pid (denote-retrieve-filename-identifier parent))
+         (prop (if (member "project" (denote-extract-keywords-from-path parent)) "PROJECT" "AREA"))
+         signature)
+    (unless (denote-retrieve-filename-identifier file) (user-error "Not a Denote file"))
+    (when (string-match-p "/archive/" file) (user-error "Unarchive it first"))
+    (when (equal (file-truename parent) (file-truename file)) (user-error "A file cannot belong to itself"))
+    (org-with-wide-buffer
+     (goto-char (point-min))
+     (unless (org-at-heading-p) (outline-next-heading))
+     (unless (and (org-at-heading-p) (= (org-current-level) 1)) (user-error "No root heading"))
+     ;; Number first, while the file on disk still has its old parent.
+     (let* ((old-parent (car (my/gtd--link-file (or (org-entry-get nil "PROJECT")
+                                                      (org-entry-get nil "AREA")))))
+            (sig (denote-retrieve-filename-signature file)))
+       (setq signature
+             (cond ((not (equal type "ticket")) "")
+                   ((and (member "ticket" old-kw) sig old-parent
+                         (equal (file-truename old-parent) (file-truename parent)))
+                    'keep-current)
+                   (t (my/ticket-next-number pid)))))
+     (org-entry-delete nil "PROJECT")
+     (org-entry-delete nil "AREA")
+     (org-entry-put nil prop (my/denote-link-string parent))
+     (let (org-blocker-hook org-trigger-hook org-after-todo-state-change-hook (org-inhibit-logging t))
+       (cond ((equal type "meeting") (org-todo 'none))
+             ((not (org-get-todo-state)) (org-todo "TODO")))))
+    (save-buffer)
+    (let* ((keywords (cons type (seq-remove (lambda (k) (member k '("ticket" "project" "meeting")))
+                                            old-kw)))
+           (denote-rename-confirmations nil)
+           (denote-save-buffers t))
+      (denote-rename-file file 'keep-current keywords signature 'keep-current 'keep-current))))
+
 (map! :leader :desc "New typed Denote file" "n k" #'my/denote-new)
+(map! :leader :desc "Retype Denote file (type, parent)" "n K" #'my/denote-retype)
 
 (defun my/agenda-files (&rest _)
   "Set `org-agenda-files' to the open GTD files (MyOrg#30).
@@ -1073,6 +1121,8 @@ Recomputed before each agenda, so new files need no restart."
 ;; Usage: #+BEGIN: my-gtd :view VIEW [:not-regexp RE]
 ;; VIEW is one of commitments, overdue, upcoming, areas, blocked, next-by-context
 ;; or project (open items of the project file holding the block).
+;; members [:type TYPE] lists the TYPE files (default ticket; e.g. meeting),
+;; open or closed, whose root :PROJECT: or :AREA: is the file holding the block.
 ;; archive and archive-warning are defined in gtd-archive.el (MyOrg#26);
 ;; inbox stalled waiting tickler stale someday broken in gtd-review.el (MyOrg#31).
 
@@ -1171,8 +1221,13 @@ Return the symbol `missing' when the heading is not found."
          (cid (org-entry-get nil "CUSTOM_ID"))
          (state (org-get-todo-state)))
     (list :file file :state state
-          :heading (replace-regexp-in-string
-                    "|" "\\\\vert{}" (org-link-display-format (org-get-heading t t t t)))
+          :heading (concat
+                    ;; Ticket number (Denote signature) before the root heading.
+                    (let ((sig (and (= (org-current-level) 1) (member "ticket" kw)
+                                    (denote-retrieve-filename-signature file))))
+                      (if sig (format "#%s " sig) ""))
+                    (replace-regexp-in-string
+                     "|" "\\\\vert{}" (org-link-display-format (org-get-heading t t t t))))
           :link (format "denote:%s%s" (denote-retrieve-filename-identifier file)
                         (if cid (concat "::#" cid) ""))
           :root (= (org-current-level) 1)
@@ -1293,11 +1348,27 @@ items are dropped unless KEEP-HIDDEN."
           (insert "\n"))))
     (unless next (insert "(nenhum)\n"))))
 
+(defun my/gtd--view-members (type)
+  "Files of TYPE outside archive/ whose root :PROJECT: or :AREA: is this file."
+  (let ((self (file-truename (buffer-file-name))))
+    (my/gtd--table
+     '("Data" "Estado" "Item")
+     (cl-loop for f in (sort (my/denote-files-of-type type) #'string<)
+              for parent = (car (my/gtd--link-file (or (my/gtd--root-prop f "PROJECT")
+                                                       (my/gtd--root-prop f "AREA"))))
+              when (and parent (equal (file-truename parent) self))
+              collect (let ((id (denote-retrieve-filename-identifier f))
+                            (sig (denote-retrieve-filename-signature f)))
+                        (list (format "%s-%s-%s" (substring id 0 4) (substring id 4 6) (substring id 6 8))
+                              (or (my/gtd--root-prop f "TODO") "")
+                              (format "[[denote:%s][%s%s]]" id (if sig (format "#%s " sig) "")
+                                      (denote-retrieve-title-or-filename f 'org))))))))
+
 (defun org-dblock-write:my-gtd (params)
   "Dynamic block for the GTD views; see the commentary of gtd-views.el."
   (let* ((start (point))
          (view (plist-get params :view))
-         (items (unless (memq view '(archive archive-warning inbox someday))
+         (items (unless (memq view '(archive archive-warning inbox someday members))
                   (my/gtd--items (plist-get params :not-regexp) (eq view 'tickler))))
          (horizon (lambda (it) (let ((d (plist-get it :days))) (and d (<= 0 d my/gtd-horizon-days))))))
     (pcase view
@@ -1341,6 +1412,7 @@ items are dropped unless KEEP-HIDDEN."
                                                             (not (and (plist-get it :root)
                                                                       (equal (plist-get it :file) self)))))
                                           items))))
+      ('members (my/gtd--view-members (or (plist-get params :type) "ticket")))
       (_ (user-error "my-gtd: unknown :view %S" view)))
     (while (and (> (point) start) (eq (char-before) ?\n)) (delete-char -1))))
 
