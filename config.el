@@ -960,8 +960,13 @@ Contacts are headings in contacts/, captured with key c."
           (pcase type
             ("area" (format "* %s\n:PROPERTIES:\n%s:END:\n" title created))
             ("project"
-             (format "* TODO %s\n:PROPERTIES:\n%s:AREA: %s\n:END:\n" title created
-                     (my/denote-link-string (my/denote-pick "Area: " "area"))))
+             (concat
+              (format "* TODO %s\n:PROPERTIES:\n%s:AREA: %s\n:END:\n" title created
+                      (my/denote-link-string (my/denote-pick "Area: " "area")))
+              ;; Views of the project's own items, tickets and meetings (C-c C-x C-u).
+              "\n** Itens abertos\n#+BEGIN: my-gtd :view project\n#+END:\n"
+              "\n** Tickets\n#+BEGIN: my-gtd :view members\n#+END:\n"
+              "\n** Reuniões\n#+BEGIN: my-gtd :view members :type \"meeting\"\n#+END:\n"))
             ("supervision" (my/supervision-root title created))
             ("ticket" (format "* TODO %s\n:PROPERTIES:\n%s%s:END:\n" title created belongs))
             ;; Meeting belongs to an area or project too, without TODO keyword.
