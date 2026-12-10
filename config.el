@@ -1713,11 +1713,19 @@ Tickler and WAIT have their own blocks; someday is hidden as in the overview."
     (find-file file)
     (org-update-all-dblocks)))
 
+(defun my/gtd-help ()
+  "Open the GTD help file (shortcuts and ticket workflow); keep it in step with this section."
+  (interactive)
+  (let ((file (car (denote-directory-files "--ajuda-do-gtd__help\\.org\\'" nil t "/archive/"))))
+    (unless file (user-error "No --ajuda-do-gtd__help file in denote-directory"))
+    (find-file file)))
+
 (map! :leader
       (:prefix ("o g" . "GTD")
        :desc "Engage" "e" #'my/gtd-engage
        :desc "Engage by context" "t" #'my/gtd-engage-tagged
-       :desc "Overview" "o" #'my/gtd-overview))
+       :desc "Overview" "o" #'my/gtd-overview
+       :desc "Help" "h" #'my/gtd-help))
 
 ;; MyOrg#33 Pareceres como projetos no Reviews.
 ;; Design: MyOrg#23 Estruturas de leitura, pareceres e orientações.
