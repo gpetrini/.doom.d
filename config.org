@@ -1997,6 +1997,10 @@ items are dropped unless KEEP-HIDDEN."
 (defvar my/gtd-archive-heading-days 7
   "Closed headings older than this go to the archive sibling.")
 
+;; Manual archiving of a heading follows the same scheme: SPC m s A (and
+;; C-c C-x C-a) move it to the archive sibling, not to a separate _archive file.
+(setq org-archive-default-command #'org-archive-to-archive-sibling)
+
 (defconst my/gtd--archive-types '("project" "ticket")
   "Denote file types archived whole into archive/.")
 
