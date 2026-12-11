@@ -240,8 +240,9 @@ Compared after `my/topic-links--tokens' (lower case, final s dropped).")
 
 (defun my/topic-links-corpus ()
   "Read the top level of `my/topic-links-directory' into a table id -> note.
-Each note also records the topic notes whose titles it mentions without a
-link; key :proposed holds the pairs of all proposal files."
+Each note also records the topic notes whose titles (of two or more content
+words) it mentions without a link; key :proposed holds the pairs of all
+proposal files."
   (let ((table (make-hash-table :test #'equal))
         (titles (make-hash-table :test #'equal))
         notes)
@@ -250,8 +251,10 @@ link; key :proposed holds the pairs of all proposal files."
       (let ((n (my/topic-links--read-note f)))
         (push n notes)
         (puthash (my/topic-links-note-id n) n table)
+        ;; Only titles of two or more content words are searched in prose:
+        ;; one-word titles (Inflation, Forecast) match ordinary text.
         (when (and (my/topic-links--type-p n my/topic-links-topic-types)
-                   (>= (length (my/topic-links-note-title n)) 4))
+                   (>= (length (my/topic-links--tokens (my/topic-links-note-title n))) 2))
           (push (my/topic-links-note-id n)
                 (gethash (downcase (my/topic-links-note-title n)) titles)))))
     (let ((re (regexp-opt (hash-table-keys titles) 'words))
@@ -319,8 +322,10 @@ link; key :proposed holds the pairs of all proposal files."
 (defun my/topic-links-candidates (id &optional corpus)
   "Candidate See also links for topic note ID, strongest first.
 CORPUS comes from `my/topic-links-corpus' (read when nil).  A candidate is a
-plist: :id :title; :co, bib notes linking both; :cooc, other notes that link
-or mention both; :mention, each title found in the other note (0 to 2);
+plist: :id :title; :nco, bib notes linking both; :ncooc, other notes that
+link or mention both; :co and :cooc, the same with fractional counting (a note
+referring to k linkable topics weighs 1/(k-1)); :mention, each title found in
+the other note (0 to 2);
 :shared, common title words; :rel, :de, :para, proposal fields (\"amplo\"
 when the words of one title contain those of the other, the shorter being
 broader); :dup, same title words (merge, do not link).
@@ -336,12 +341,20 @@ any proposal file (rejected or pending) and Broader/Narrower shortcuts."
     (unless (my/topic-links--topic-p x)
       (user-error "topic-links: %s is not a topic note, or is a facet"
                   (my/topic-links-note-title x)))
+    ;; Evidence notes as (NOTE LINK-WEIGHT REFER-WEIGHT): fractional counting,
+    ;; so a note citing many topics adds little to each of its pairs.
     (maphash (lambda (k n)
                (unless (or (keywordp k)
                            (my/topic-links--type-p
                             n (append my/topic-links-skip-types my/topic-links-topic-types
                                       my/topic-links-facet-types)))
-                 (push n evidence)))
+                 (let* ((topic (lambda (i) (let ((z (gethash i corpus)))
+                                             (and z (my/topic-links--topic-p z)))))
+                        (kl (cl-count-if topic (my/topic-links-note-links n)))
+                        (km (+ kl (cl-count-if topic (my/topic-links-note-mentions n)))))
+                   (when (>= km 2)
+                     (push (list n (if (>= kl 2) (/ 1.0 (1- kl)) 0) (/ 1.0 (1- km)))
+                           evidence)))))
              corpus)
     (maphash
      (lambda (k y)
@@ -352,25 +365,26 @@ any proposal file (rejected or pending) and Broader/Narrower shortcuts."
                     (not (member id (my/topic-links-note-links y)))
                     (not (member (my/topic-links--pair id yid) proposed))
                     (not (member yid far)))
-           (let* ((co 0) (cooc 0)
+           (let* ((co 0) (cooc 0) (nco 0) (ncooc 0)
                   (ytok (my/topic-links--tokens (my/topic-links-note-title y)))
                   (shared (cl-intersection xtok ytok :test #'equal))
                   (mention (+ (if (member yid (my/topic-links-note-mentions x)) 1 0)
                               (if (member id (my/topic-links-note-mentions y)) 1 0))))
-             (dolist (z evidence)
+             (pcase-dolist (`(,z ,wl ,wm) evidence)
                (let ((l (my/topic-links-note-links z)) (m (my/topic-links-note-mentions z)))
                  (cond ((and (member "bib" (my/topic-links-note-kws z))
                              (member id l) (member yid l))
-                        (setq co (1+ co)))
+                        (setq nco (1+ nco) co (+ co wl)))
                        ((and (or (member id l) (member id m))
                              (or (member yid l) (member yid m)))
-                        (setq cooc (1+ cooc))))))
+                        (setq ncooc (1+ ncooc) cooc (+ cooc wm))))))
              (when (or (> co 0) (> cooc 0) (> mention 0) shared)
                (let* ((xin (and shared (null (cl-set-difference xtok ytok :test #'equal))))
                       (yin (and shared (null (cl-set-difference ytok xtok :test #'equal))))
                       (de (if (and yin (not xin)) yid id)))
                  (push (list :id yid :title (my/topic-links-note-title y)
-                             :co co :cooc cooc :mention mention :shared shared
+                             :co co :cooc cooc :nco nco :ncooc ncooc
+                             :mention mention :shared shared
                              :dup (and xin yin)
                              :rel (if (eq xin yin) "relacionado" "amplo")
                              :de de :para (if (equal de id) yid id))
