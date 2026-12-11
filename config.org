@@ -1476,6 +1476,258 @@ argument), only count them.  Return the number of proposals."
         (message "%d proposal(s) %s" n (if dry-run "to apply" "applied"))
         n))))
 
+;;;; Candidates: signals and exclusions
+
+(require 'cl-lib)
+(require 'subr-x)
+
+(defvar my/topic-links-topic-types '("placeholder" "definition")
+  "Keywords of the topic notes that receive See also links.")
+
+(defvar my/topic-links-facet-types '("schoolofthought" "country")
+  "Keywords of notes treated as facets: no See also, never suggested.")
+
+(defvar my/topic-links-skip-types
+  '("ticket" "project" "area" "overview" "review" "help" "inbox" "meeting" "proposal")
+  "Keywords of notes that give no evidence (GTD files and proposals).")
+
+(defvar my/topic-links-facets
+  '("20250204T172907"   ; Empirical
+    "20250202T120251"   ; Policy Oriented
+    "20250203T184210"   ; Survey Data
+    "20240708T155703"   ; Stylized Facts
+    "20250202T120026"   ; Review of Literature
+    "20250203T181801"   ; Monte Carlo Simulations
+    "20250204T190112"   ; Seminal Work
+    "20250202T115328"   ; Canonical Models
+    "20250202T120807"   ; Innovation bubble ABM (hub)
+    "20230216T235156"   ; Panel Data
+    "20250202T121415")  ; CATS ABM family
+  "Topic notes treated as facets (method, data, kind of work) or hub.
+Schools of thought and countries (United States, OECD) are facets by type.")
+
+(defvar my/topic-links-stopwords
+  '("and" "the" "for" "with" "from" "into" "model" "theory" "effect"
+    "economic" "economics" "economy" "analysi" "approach" "hypothesi")
+  "Title words that do not count as shared content.
+Compared after `my/topic-links--tokens' (lower case, final s dropped).")
+
+(cl-defstruct (my/topic-links-note (:constructor my/topic-links--make-note)
+                                   (:copier nil))
+  id file title kws text links mentions up)
+
+(defun my/topic-links--kws (file)
+  "Keywords in the Denote name of FILE."
+  (let ((name (file-name-nondirectory file)))
+    (and (string-match "__\\([^.]+\\)\\.org\\'" name)
+         (split-string (match-string 1 name) "_" t))))
+
+(defun my/topic-links--type-p (note types)
+  "Non-nil when NOTE has one of the keywords TYPES."
+  (cl-intersection (my/topic-links-note-kws note) types :test #'equal))
+
+(defun my/topic-links--topic-p (note)
+  "Non-nil when NOTE is a topic note that takes See also links."
+  (and (my/topic-links--type-p note my/topic-links-topic-types)
+       (not (my/topic-links--type-p note my/topic-links-facet-types))
+       (not (member (my/topic-links-note-id note) my/topic-links-facets))))
+
+(defun my/topic-links--pair (a b)
+  "Unordered pair of identifiers A and B."
+  (if (string< a b) (cons a b) (cons b a)))
+
+(defun my/topic-links--plain-text ()
+  "Current buffer text without keyword lines and links, gaps as one space."
+  (goto-char (point-min))
+  (while (re-search-forward "^#\\+.*$" nil t) (replace-match ""))
+  (goto-char (point-min))
+  (while (re-search-forward "\\[\\[[^]]*\\]\\(?:\\[[^]]*\\]\\)?\\]" nil t)
+    (replace-match " "))
+  (string-trim (replace-regexp-in-string "[ \t\n]+" " " (buffer-string))))
+
+(defun my/topic-links--read-note (file)
+  "Read FILE into a `my/topic-links-note' without mentions."
+  (with-temp-buffer
+    (insert-file-contents file)
+    (let ((id (substring (file-name-nondirectory file) 0 15))
+          (title (progn (goto-char (point-min))
+                        (and (re-search-forward "^#\\+title:[ \t]*\\(.+?\\)[ \t]*$" nil t)
+                             (match-string 1))))
+          links up)
+      (goto-char (point-min))
+      (while (re-search-forward "denote:\\([0-9]\\{8\\}T[0-9]\\{6\\}\\)" nil t)
+        (cl-pushnew (match-string 1) links :test #'equal))
+      ;; See also edges of this note, as (BROADER . NARROWER).
+      (goto-char (point-min))
+      (when (re-search-forward "^\\* See also[ \t]*$" nil t)
+        (let ((end (save-excursion
+                     (if (re-search-forward "^\\* " nil t) (point) (point-max)))))
+          (while (re-search-forward
+                  "^- \\(Broader\\|Narrower\\): \\[\\[denote:\\([0-9]\\{8\\}T[0-9]\\{6\\}\\)\\]"
+                  end t)
+            (push (if (equal (match-string 1) "Broader")
+                      (cons (match-string 2) id)
+                    (cons id (match-string 2)))
+                  up))))
+      (my/topic-links--make-note
+       :id id :file file :title (or title (file-name-base file))
+       :kws (my/topic-links--kws file) :links (delete id links) :up up
+       :text (my/topic-links--plain-text)))))
+
+(defun my/topic-links--proposed-pairs (notes)
+  "Pairs (see `my/topic-links--pair') in any proposal heading of NOTES."
+  (let (pairs)
+    (dolist (n notes pairs)
+      (when (member "proposal" (my/topic-links-note-kws n))
+        (with-temp-buffer
+          (insert-file-contents (my/topic-links-note-file n))
+          (goto-char (point-min))
+          (while (re-search-forward "^:DE:.*?denote:\\([0-9T]\\{15\\}\\)" nil t)
+            (let ((a (match-string 1))
+                  (end (save-excursion (re-search-forward "^:END:" nil t))))
+              (when (re-search-forward "^:PARA:.*?denote:\\([0-9T]\\{15\\}\\)" end t)
+                (push (my/topic-links--pair a (match-string 1)) pairs)))))))))
+
+(defun my/topic-links-corpus ()
+  "Read the top level of `my/topic-links-directory' into a table id -> note.
+Each note also records the topic notes whose titles it mentions without a
+link; key :proposed holds the pairs of all proposal files."
+  (let ((table (make-hash-table :test #'equal))
+        (titles (make-hash-table :test #'equal))
+        notes)
+    (dolist (f (directory-files my/topic-links-directory t
+                                "\\`[0-9]\\{8\\}T[0-9]\\{6\\}.*\\.org\\'"))
+      (let ((n (my/topic-links--read-note f)))
+        (push n notes)
+        (puthash (my/topic-links-note-id n) n table)
+        (when (and (my/topic-links--type-p n my/topic-links-topic-types)
+                   (>= (length (my/topic-links-note-title n)) 4))
+          (push (my/topic-links-note-id n)
+                (gethash (downcase (my/topic-links-note-title n)) titles)))))
+    (let ((re (regexp-opt (hash-table-keys titles) 'words))
+          (case-fold-search t))
+      (dolist (n notes)
+        (let ((text (my/topic-links-note-text n)) (i 0) found)
+          (while (string-match re text i)
+            (dolist (id (gethash (downcase (match-string 0 text)) titles))
+              (unless (or (equal id (my/topic-links-note-id n))
+                          (member id (my/topic-links-note-links n)))
+                (cl-pushnew id found :test #'equal)))
+            (setq i (match-end 0)))
+          (setf (my/topic-links-note-mentions n) found))))
+    (puthash :proposed (my/topic-links--proposed-pairs notes) table)
+    table))
+
+(defun my/topic-links--tokens (title)
+  "Content words of TITLE: lower case, final s dropped, no stopwords."
+  (cl-remove-duplicates
+   (cl-remove-if (lambda (w) (or (< (length w) 3) (member w my/topic-links-stopwords)))
+                 (mapcar (lambda (w) (if (string-suffix-p "s" w) (substring w 0 -1) w))
+                         (split-string (downcase title) "[^[:alnum:]]+" t)))
+   :test #'equal))
+
+(defun my/topic-links--edges (corpus)
+  "All (BROADER . NARROWER) See also edges of CORPUS."
+  (let (edges)
+    (maphash (lambda (k n)
+               (unless (keywordp k)
+                 (dolist (e (my/topic-links-note-up n))
+                   (cl-pushnew e edges :test #'equal))))
+             corpus)
+    edges))
+
+(defun my/topic-links--far (id edges up)
+  "Notes two or more steps from ID along EDGES, upwards (Broader) when UP."
+  (let ((frontier (list id)) (seen (list id)) (depth 0) far)
+    (while frontier
+      (setq depth (1+ depth))
+      (let (next)
+        (dolist (x frontier)
+          (dolist (e edges)
+            (let ((y (if up (and (equal (cdr e) x) (car e))
+                       (and (equal (car e) x) (cdr e)))))
+              (when (and y (not (member y seen)))
+                (push y seen)
+                (push y next)
+                (when (>= depth 2) (push y far))))))
+        (setq frontier next)))
+    far))
+
+(defun my/topic-links--rank (c)
+  "Sort key of candidate C: co-citation, co-occurrence, mention, title words."
+  (list (plist-get c :co) (plist-get c :cooc) (plist-get c :mention)
+        (length (plist-get c :shared))))
+
+(defun my/topic-links--stronger-p (a b)
+  "Non-nil when candidate A ranks before B (ties by title)."
+  (let ((ka (my/topic-links--rank a)) (kb (my/topic-links--rank b)))
+    (while (and ka (= (car ka) (car kb)))
+      (setq ka (cdr ka) kb (cdr kb)))
+    (if ka (> (car ka) (car kb))
+      (string< (plist-get a :title) (plist-get b :title)))))
+
+(defun my/topic-links-candidates (id &optional corpus)
+  "Candidate See also links for topic note ID, strongest first.
+CORPUS comes from `my/topic-links-corpus' (read when nil).  A candidate is a
+plist: :id :title; :co, bib notes linking both; :cooc, other notes that link
+or mention both; :mention, each title found in the other note (0 to 2);
+:shared, common title words; :rel, :de, :para, proposal fields (\"amplo\"
+when the words of one title contain those of the other, the shorter being
+broader); :dup, same title words (merge, do not link).
+Never candidates: facets, schools, countries, the hub, linked pairs, pairs in
+any proposal file (rejected or pending) and Broader/Narrower shortcuts."
+  (let* ((corpus (or corpus (my/topic-links-corpus)))
+         (x (or (gethash id corpus) (user-error "topic-links: %s not found" id)))
+         (proposed (gethash :proposed corpus))
+         (edges (my/topic-links--edges corpus))
+         (far (append (my/topic-links--far id edges t) (my/topic-links--far id edges nil)))
+         (xtok (my/topic-links--tokens (my/topic-links-note-title x)))
+         evidence out)
+    (unless (my/topic-links--topic-p x)
+      (user-error "topic-links: %s is not a topic note, or is a facet"
+                  (my/topic-links-note-title x)))
+    (maphash (lambda (k n)
+               (unless (or (keywordp k)
+                           (my/topic-links--type-p
+                            n (append my/topic-links-skip-types my/topic-links-topic-types
+                                      my/topic-links-facet-types)))
+                 (push n evidence)))
+             corpus)
+    (maphash
+     (lambda (k y)
+       (let ((yid (and (not (keywordp k)) (my/topic-links-note-id y))))
+         (when (and yid (not (equal yid id))
+                    (my/topic-links--topic-p y)
+                    (not (member yid (my/topic-links-note-links x)))
+                    (not (member id (my/topic-links-note-links y)))
+                    (not (member (my/topic-links--pair id yid) proposed))
+                    (not (member yid far)))
+           (let* ((co 0) (cooc 0)
+                  (ytok (my/topic-links--tokens (my/topic-links-note-title y)))
+                  (shared (cl-intersection xtok ytok :test #'equal))
+                  (mention (+ (if (member yid (my/topic-links-note-mentions x)) 1 0)
+                              (if (member id (my/topic-links-note-mentions y)) 1 0))))
+             (dolist (z evidence)
+               (let ((l (my/topic-links-note-links z)) (m (my/topic-links-note-mentions z)))
+                 (cond ((and (member "bib" (my/topic-links-note-kws z))
+                             (member id l) (member yid l))
+                        (setq co (1+ co)))
+                       ((and (or (member id l) (member id m))
+                             (or (member yid l) (member yid m)))
+                        (setq cooc (1+ cooc))))))
+             (when (or (> co 0) (> cooc 0) (> mention 0) shared)
+               (let* ((xin (and shared (null (cl-set-difference xtok ytok :test #'equal))))
+                      (yin (and shared (null (cl-set-difference ytok xtok :test #'equal))))
+                      (de (if (and yin (not xin)) yid id)))
+                 (push (list :id yid :title (my/topic-links-note-title y)
+                             :co co :cooc cooc :mention mention :shared shared
+                             :dup (and xin yin)
+                             :rel (if (eq xin yin) "relacionado" "amplo")
+                             :de de :para (if (equal de id) yid id))
+                       out)))))))
+     corpus)
+    (sort out #'my/topic-links--stronger-p)))
+
 (provide 'topic-links)
 ;;; topic-links.el ends here
 #+end_src
