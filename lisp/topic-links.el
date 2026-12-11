@@ -319,7 +319,7 @@ proposal files."
     (if ka (> (car ka) (car kb))
       (string< (plist-get a :title) (plist-get b :title)))))
 
-(defun my/topic-links-candidates (id &optional corpus)
+(defun my/topic-links-candidates (id &optional corpus all)
   "Candidate See also links for topic note ID, strongest first.
 CORPUS comes from `my/topic-links-corpus' (read when nil).  A candidate is a
 plist: :id :title; :nco, bib notes linking both; :ncooc, other notes that
@@ -329,6 +329,7 @@ the other note (0 to 2);
 :shared, common title words; :rel, :de, :para, proposal fields (\"amplo\"
 when the words of one title contain those of the other, the shorter being
 broader); :dup, same title words (merge, do not link).
+With ALL, also the linkable topic notes without evidence (sorted by title).
 Never candidates: facets, schools, countries, the hub, linked pairs, pairs in
 any proposal file (rejected or pending) and Broader/Narrower shortcuts."
   (let* ((corpus (or corpus (my/topic-links-corpus)))
@@ -378,7 +379,7 @@ any proposal file (rejected or pending) and Broader/Narrower shortcuts."
                        ((and (or (member id l) (member id m))
                              (or (member yid l) (member yid m)))
                         (setq ncooc (1+ ncooc) cooc (+ cooc wm))))))
-             (when (or (> co 0) (> cooc 0) (> mention 0) shared)
+             (when (or all (> co 0) (> cooc 0) (> mention 0) shared)
                (let* ((xin (and shared (null (cl-set-difference xtok ytok :test #'equal))))
                       (yin (and shared (null (cl-set-difference ytok xtok :test #'equal))))
                       (de (if (and yin (not xin)) yid id)))
@@ -391,6 +392,117 @@ any proposal file (rejected or pending) and Broader/Narrower shortcuts."
                        out)))))))
      corpus)
     (sort out #'my/topic-links--stronger-p)))
+
+;;;; Command: suggest links for the topic note in the current buffer
+
+(defvar my/topic-links-decisions "20261211T193037"
+  "Identifier of the proposal file where `my/denote-suggest-links' logs decisions.")
+
+(defun my/topic-links--log (state de para rel)
+  "Append a STATE (\"DONE\" or \"KILL\") proposal DE, PARA, REL to the decisions file.
+DONE entries carry :APLICADA:, since the command writes them at once."
+  (let* ((file (my/topic-links--file my/topic-links-decisions))
+         (open (find-buffer-visiting file))
+         (buf (or open (find-file-noselect file)))
+         (stamp (format-time-string "[%Y-%m-%d %a %H:%M]"))
+         (td (my/topic-links--title (my/topic-links--file de)))
+         (tp (my/topic-links--title (my/topic-links--file para))))
+    (unwind-protect
+        (with-current-buffer buf
+          (save-excursion
+            (save-restriction
+              (widen)
+              (goto-char (point-max))
+              (unless (bolp) (insert "\n"))
+              (insert (format "** %s %s %s %s\nCLOSED: %s\n:PROPERTIES:\n" state td
+                              (if (equal rel "amplo") "é mais amplo que" "é relacionado a")
+                              tp stamp)
+                      (format ":DE:       [[denote:%s][%s]]\n:PARA:     [[denote:%s][%s]]\n"
+                              de td para tp)
+                      (format ":RELACAO:  %s\n" rel)
+                      (if (equal state "DONE") (format ":APLICADA: %s\n" stamp) "")
+                      ":END:\n")))
+          (let ((save-silently t)) (save-buffer)))
+      (unless open (kill-buffer buf)))))
+
+(defun my/topic-links--annotation (c)
+  "Evidence of candidate C as a short string, empty when it has none."
+  (let ((parts (delq nil
+                     (list (and (> (plist-get c :nco) 0)
+                                (format "co %.2f (%d)" (plist-get c :co) (plist-get c :nco)))
+                           (and (> (plist-get c :ncooc) 0)
+                                (format "cooc %.2f (%d)" (plist-get c :cooc) (plist-get c :ncooc)))
+                           (and (> (plist-get c :mention) 0)
+                                (format "mention %d" (plist-get c :mention)))
+                           (and (plist-get c :shared)
+                                (format "title: %s" (string-join (plist-get c :shared) " ")))
+                           (and (plist-get c :dup) "merge?")))))
+    (if parts (concat "  " (string-join parts " · ")) "")))
+
+(defun my/topic-links--suggested-label (id c)
+  "Label, seen from note ID, suggested for candidate C."
+  (cond ((equal (plist-get c :rel) "relacionado") "Related")
+        ((equal (plist-get c :de) id) "Narrower")
+        (t "Broader")))
+
+(defun my/denote-suggest-links ()
+  "Suggest See also links for the topic note of the current buffer.
+Candidates come strongest first, with their evidence, followed by the other
+topic notes that may be linked; type to filter.  The chosen note is linked
+on both sides as Related, Broader or Narrower, or rejected; each decision is
+logged in the file `my/topic-links-decisions', so rejected pairs do not come
+back.  Repeat until an empty answer or \\[keyboard-quit]."
+  (interactive)
+  (let* ((file (or buffer-file-name (user-error "topic-links: buffer has no file")))
+         (id (substring (file-name-nondirectory file) 0
+                        (min 15 (length (file-name-nondirectory file))))))
+    (unless (and (string-match-p "\\`[0-9]\\{8\\}T[0-9]\\{6\\}\\'" id)
+                 (file-equal-p (file-name-directory file) my/topic-links-directory))
+      (user-error "topic-links: not a note at the top level of %s" my/topic-links-directory))
+    (when (buffer-modified-p) (save-buffer))
+    (catch 'done
+      (while t
+        (let* ((corpus (my/topic-links-corpus))
+               (title (my/topic-links-note-title (gethash id corpus)))
+               (cands (my/topic-links-candidates id corpus t))
+               (counts (make-hash-table :test #'equal))
+               table pick c label)
+          (dolist (c cands) (cl-incf (gethash (plist-get c :title) counts 0)))
+          (setq table (mapcar (lambda (c)
+                                (cons (if (> (gethash (plist-get c :title) counts) 1)
+                                          (format "%s <%s>" (plist-get c :title) (plist-get c :id))
+                                        (plist-get c :title))
+                                      c))
+                              cands))
+          (setq pick (completing-read
+                      (format "Link %s to (empty to finish): " title)
+                      (lambda (str pred action)
+                        (if (eq action 'metadata)
+                            `(metadata (display-sort-function . identity)
+                                       (cycle-sort-function . identity)
+                                       (annotation-function
+                                        . ,(lambda (s) (my/topic-links--annotation
+                                                        (cdr (assoc s table))))))
+                          (complete-with-action action table str pred)))
+                      nil t))
+          (when (string-empty-p pick) (throw 'done nil))
+          (setq c (cdr (assoc pick table))
+                label (my/topic-links--suggested-label id c))
+          (let* ((y (plist-get c :id))
+                 (choice (completing-read
+                          (format "%s is, for %s: " pick title)
+                          (cons label (remove label '("Related" "Broader" "Narrower" "Reject")))
+                          nil t nil nil label)))
+            (pcase choice
+              ("Reject" (my/topic-links--log "KILL" (plist-get c :de) (plist-get c :para)
+                                             (plist-get c :rel)))
+              (_ (let ((args (pcase choice
+                               ("Related" (list id y "relacionado"))
+                               ("Narrower" (list id y "amplo"))
+                               ("Broader" (list y id "amplo")))))
+                   (apply #'my/topic-links-apply-pair args)
+                   (my/topic-links--log "DONE" (nth 0 args) (nth 1 args) (nth 2 args)))))
+            (message "%s: %s" pick choice)))))))
 
 (provide 'topic-links)
 ;;; topic-links.el ends here

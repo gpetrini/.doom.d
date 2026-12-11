@@ -776,6 +776,7 @@ Pode ser chamado no Dired sobre um arquivo, ou num buffer PDF, ou a partir de `~
       :desc "Refile Cornell PDF note" "n c" #'my/denote-cornell-refile)
 
 (load! "lisp/topic-links")
+(map! :leader :desc "Suggest See also links" "n L" #'my/denote-suggest-links)
 
 (setq org-agenda-time-grid
       '((daily today require-timed)
