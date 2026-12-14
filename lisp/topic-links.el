@@ -504,5 +504,85 @@ back.  Repeat until an empty answer or \\[keyboard-quit]."
                    (my/topic-links--log "DONE" (nth 0 args) (nth 1 args) (nth 2 args)))))
             (message "%s: %s" pick choice)))))))
 
+;;;; Batch: a proposal file for many notes
+
+(defun my/topic-links-cited (corpus counts)
+  "Topic notes of CORPUS cited by a number of bib notes in COUNTS."
+  (let ((cites (make-hash-table :test #'equal)) ids)
+    (maphash (lambda (k n)
+               (when (and (not (keywordp k)) (member "bib" (my/topic-links-note-kws n)))
+                 (dolist (l (my/topic-links-note-links n))
+                   (puthash l (1+ (gethash l cites 0)) cites))))
+             corpus)
+    (maphash (lambda (k n)
+               (when (and (not (keywordp k)) (my/topic-links--topic-p n)
+                          (memq (gethash k cites 0) counts))
+                 (push k ids)))
+             corpus)
+    (sort ids #'string<)))
+
+(defun my/topic-links--slug (title)
+  "Denote-style slug of TITLE: lower case, accents kept, words joined by -."
+  (string-trim (replace-regexp-in-string "[^[:alnum:]]+" "-" (downcase title)) "-" "-"))
+
+(defun my/topic-links-batch (ids title &optional limit)
+  "Write proposal file TITLE with the strongest candidates of each note of IDS.
+At most LIMIT (default 10) per note; candidates without evidence are left
+out; a pair appears once.  Headings are TODO, grouped by note, with the
+evidence as properties; review with DONE or KILL and apply with
+`my/topic-links-apply-proposals'.  Return the file."
+  (let* ((corpus (my/topic-links-corpus))
+         (limit (or limit 10))
+         (id (format-time-string "%Y%m%dT%H%M%S"))
+         (file (expand-file-name (format "%s--%s__proposal.org" id (my/topic-links--slug title))
+                                 my/topic-links-directory))
+         (seen nil) (n 0) (notes 0))
+    (with-temp-buffer
+      (insert (format "#+title:      %s\n#+date:       %s\n#+filetags:   :proposal:\n#+identifier: %s\n\n"
+                      title (format-time-string "[%Y-%m-%d %a %H:%M]") id)
+              "Gerado por =my/topic-links-batch= (Workflow #3).\n"
+              "Revisão: =DONE= aceita, =KILL= rejeita; trocar a relação editando =:RELACAO:= (=amplo=: =:DE:= é mais amplo que =:PARA:=; =relacionado=).\n"
+              "Aplicação: =M-x my/topic-links-apply-proposals= neste buffer.\n"
+              "Evidência: =:CO:= e =:COOC:= em contagem fracionária (nota que refere k tópicos pesa 1/(k-1)); =:NCO:= e =:NCOOC:= contam as notas; =:MENCAO:= títulos mencionados sem link (0 a 2); =:TITULO:= palavras do título em comum; =:FUNDIR: t= quando os títulos têm as mesmas palavras (fundir, não ligar).\n")
+      (dolist (x ids)
+        (let ((cands (seq-take (my/topic-links-candidates x corpus) limit))
+              (xt (my/topic-links-note-title (gethash x corpus)))
+              body)
+          (dolist (c cands)
+            (let ((pair (my/topic-links--pair x (plist-get c :id))))
+              (unless (member pair seen)
+                (push pair seen)
+                (setq n (1+ n))
+                (let ((de (plist-get c :de)) (para (plist-get c :para)))
+                  (push (concat
+                         (format "** TODO %s %s %s\n:PROPERTIES:\n"
+                                 (my/topic-links-note-title (gethash de corpus))
+                                 (if (equal (plist-get c :rel) "amplo") "é mais amplo que" "é relacionado a")
+                                 (my/topic-links-note-title (gethash para corpus)))
+                         (format ":DE:       [[denote:%s][%s]]\n:PARA:     [[denote:%s][%s]]\n"
+                                 de (my/topic-links-note-title (gethash de corpus))
+                                 para (my/topic-links-note-title (gethash para corpus)))
+                         (format ":RELACAO:  %s\n:CO:       %.3f\n:NCO:      %d\n:COOC:     %.3f\n:NCOOC:    %d\n:MENCAO:   %d\n:TITULO:   %s\n"
+                                 (plist-get c :rel) (plist-get c :co) (plist-get c :nco)
+                                 (plist-get c :cooc) (plist-get c :ncooc) (plist-get c :mention)
+                                 (string-join (plist-get c :shared) " "))
+                         (if (plist-get c :dup) ":FUNDIR:   t\n" "")
+                         ":END:\n")
+                        body)))))
+          (when body
+            (setq notes (1+ notes))
+            (insert (format "\n* %s\n" xt) (apply #'concat (nreverse body))))))
+      (write-region (point-min) (point-max) file))
+    (message "%s: %d proposals for %d of %d notes" (file-name-nondirectory file) n notes (length ids))
+    file))
+
+(defun my/topic-links-batch-by-citations (counts title)
+  "Write the batch proposal file TITLE for topic notes cited COUNTS times.
+COUNTS is read as numbers separated by spaces, e.g. \"0 2\"."
+  (interactive (list (mapcar #'string-to-number
+                             (split-string (read-string "Citation counts (e.g. 0 2): ")))
+                     (read-string "Title: " "Hipernotebook: propostas de ligação do lote ")))
+  (find-file (my/topic-links-batch (my/topic-links-cited (my/topic-links-corpus) counts) title)))
+
 (provide 'topic-links)
 ;;; topic-links.el ends here
