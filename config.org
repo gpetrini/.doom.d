@@ -3039,6 +3039,7 @@ Tickler and WAIT have their own blocks; someday is hidden as in the overview."
        :desc "Engage" "e" #'my/gtd-engage
        :desc "Engage by context" "t" #'my/gtd-engage-tagged
        :desc "Overview" "o" #'my/gtd-overview
+       :desc "Archive closed headings" "a" #'my/archive-closed-headings
        :desc "Help" "h" #'my/gtd-help))
 #+end_src
 
