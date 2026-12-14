@@ -1507,7 +1507,15 @@ argument), only count them.  Return the number of proposals."
     "20230216T235216"   ; Conferences and Workshops
     "20250206T151908"   ; Summer Schools
     "20250206T170658"   ; Teaching and Lectures
-    "20250205T110047")  ; Historical Events
+    "20250205T110047"   ; Historical Events
+    "20250202T121337"   ; Econometric
+    "20250203T182723"   ; Plotting and Data Visualization
+    "20250205T155855"   ; Firm-level
+    "20250202T115312"   ; Calibration
+    "20250206T192732"   ; Hands-On
+    "20250202T120130"   ; Randomized Control Trials
+    "20250205T155832"   ; Quantile Regression
+    "20250205T175758")  ; Markov-switching
   "Metanotes: topic notes that classify rather than name a subject (method,
 data, kind of work, model family, event type) and the hub.  They take no
 See also and are never suggested; their backlinks already relate them.
