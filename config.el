@@ -38,10 +38,13 @@
 ;; Line numbers are pretty slow all around. The performance boost of
 ;; disabling them outweighs the utility of always keeping them on.
 (setq org-support-shift-select t)
-(after! org
+;; ox-extra waits for ox: loading it inside (after! org) pulled every export
+;; backend, ESS and org-agenda into startup.
+(after! ox
   (use-package! ox-extra
     :config
-    (ox-extras-activate '(latex-header-blocks ignore-headlines)))
+    (ox-extras-activate '(latex-header-blocks ignore-headlines))))
+(after! org
   (setq org-indirect-buffer-display 'dedicated-frame)
 
   ;; GTD vocabulary (MyOrg#12); a single sequence, so S-left/right cycle only these.
@@ -186,7 +189,7 @@
 ;; (unless (file-exists-p ispell-personal-dictionary)
 ;;   (write-region "" nil ispell-personal-dictionary nil 0))
 
-(setq! tree-sitter-load-path '( "/home/gpetrini/.config/emacs/tree-sitter/" "/home/gpetrini/.config/emacs/.local/straight/build-29.3/tree-sitter-langs/bin/" "/home/gpetrini/.tree-sitter/bin/")
+(setopt tree-sitter-load-path '( "/home/gpetrini/.config/emacs/tree-sitter/" "/home/gpetrini/.config/emacs/.local/straight/build-29.3/tree-sitter-langs/bin/" "/home/gpetrini/.tree-sitter/bin/")
        )
 
 (after! python
@@ -308,7 +311,7 @@
 ;;
 ;; Vantagem sobre o minted: nada roda fora do Emacs, logo nao ha dependencia de
 ;; pygmentize, de -shell-escape para o codigo, nem cache _minted-*/ em disco.
-(setq org-latex-listings 'engraved
+(setq org-latex-src-block-backend 'engraved
       org-latex-engraved-theme 'doom-one-light)
 
 ;; (1) Garante o modo do R na exportacao. Preso ao ox-latex, que so carrega na
@@ -386,7 +389,7 @@ citecolor=blue,filecolor=blue,menucolor=blue,urlcolor=blue"
 
         ))
 
-(require 'ox-latex)
+(after! ox-latex
 ;; This is for when you don't want any default packages, and you want
 ;; to declare them all yourself.
 (add-to-list 'org-latex-classes
@@ -488,7 +491,7 @@ citecolor=blue,filecolor=blue,menucolor=blue,urlcolor=blue"
                ("\\subsection{%s}" . "\\subsection*{%s}")
                ("\\subsubsection{%s}" . "\\subsubsection*{%s}")
                ("\\paragraph{%s}" . "\\paragraph*{%s}")
-               ("\\subparagraph{%s}" . "\\subparagraph*{%s}")))
+               ("\\subparagraph{%s}" . "\\subparagraph*{%s}"))))
 
 (setq pdf-annot-activate-created-annotations nil
       pdf-view-display-size 'fit-width
@@ -502,9 +505,9 @@ citecolor=blue,filecolor=blue,menucolor=blue,urlcolor=blue"
  "b" #'pdf-history-backward
  "f" #'pdf-history-forward)
 
-(setq! org-cite-csl-styles-dir "~/Zotero/styles")
+(setopt org-cite-csl-styles-dir "~/Zotero/styles")
 
-(setq! ;; FIXME Generalize
+(setopt ;; FIXME Generalize
  citar-bibliography '("~/Org/zotero_refs.bib")
  citar-library-paths '("/HDD/PDFs/")
  citar-notes-paths '("~/Org")
@@ -556,8 +559,10 @@ ${abstract}
 
 (setq enable-remote-dir-locals t)
 
+;; :demand: my/denote-files-of-type, the GTD views and capture call denote
+;; functions that have no autoload.
 (use-package! denote
-  :defer t
+  :demand t
   :config
   (setq
    denote-save-buffers nil
@@ -573,10 +578,10 @@ ${abstract}
   :after denote
   )
 
-;; MyOrg#32: ~/Org first, since `(denote-directory)' returns the car
+;; MyOrg#32: ~/Org first, since `(car (denote-directories))' is the default
 ;; (archive, contacts, new files). DossIE docs/ (ADRs, research notes) stay
 ;; out of prompts; nothing links to them with denote:.
-(setq! denote-directory (mapcar #'expand-file-name
+(setopt denote-directory (mapcar #'expand-file-name
                                 '("~/Org/" "~/Documents/Reviews/" "~/Documents/DossIE/"))
        denote-excluded-files-regexp "/Documents/DossIE/docs/")
 
@@ -584,12 +589,12 @@ ${abstract}
 (use-package! citar-denote
   :defer t
   :init
-  (citar-denote-mode)
+  (after! (:any citar denote) (citar-denote-mode))
   )
 (defun my-denote-find-journal-file (name)
   "Return denote journal file matching NAME slug, or nil."
   (let ((slug (downcase (replace-regexp-in-string "[^a-z0-9]+" "-" name))))
-    (car (denote-directory-files-matching-regexp
+    (car (denote-directory-files
           (concat "--" slug ".*__.*journal")))))
 
 (defun my-denote-journal-link-for-template ()
@@ -607,7 +612,7 @@ ${abstract}
             (denote-retrieve-filename-identifier file)
             name)))
 
-(setq! denote-templates
+(setopt denote-templates
        '((biblio . "
 
 * Metadata
@@ -731,9 +736,9 @@ Pode ser chamado no Dired sobre um arquivo, ou num buffer PDF, ou a partir de `~
      ((and buffer-file-name (string-equal (file-name-extension buffer-file-name) "pdf"))
       buffer-file-name)
      (t
-      (let ((inbox-dir (expand-file-name "inbox/" (denote-directory))))
+      (let ((inbox-dir (expand-file-name "inbox/" (car (denote-directories)))))
         (read-file-name "Selecione a nota PDF para Refile: "
-                        (if (file-directory-p inbox-dir) inbox-dir (denote-directory))
+                        (if (file-directory-p inbox-dir) inbox-dir (car (denote-directories)))
                         nil t))))))
   (unless (and file (file-exists-p file))
     (user-error "Nenhum arquivo PDF válido fornecido"))
@@ -749,12 +754,12 @@ Pode ser chamado no Dired sobre um arquivo, ou num buffer PDF, ou a partir de `~
          (raw-keywords (plist-get meta :keywords))
          (default-keywords (if raw-keywords (string-join raw-keywords ",") "meeting"))
          (keywords (denote-keywords-prompt "Palavras-chave: " default-keywords))
-         (target-dir (file-name-as-directory (expand-file-name dest (denote-directory))))
+         (target-dir (file-name-as-directory (expand-file-name dest (car (denote-directories)))))
          (date-val (let ((raw-date (plist-get meta :date)))
                      (if (and raw-date (not (string-empty-p raw-date)))
                          raw-date
                        (format-time-string "%Y-%m-%d" (file-attribute-modification-time (file-attributes file))))))
-         (id (denote-get-identifier (denote-valid-date-p date-val)))
+         (id (funcall denote-get-identifier-function nil (denote-valid-date-p date-val)))
          (new-name (denote-format-file-name target-dir id keywords title ".pdf" nil)))
     (unless (file-directory-p target-dir)
       (make-directory target-dir t))
@@ -820,7 +825,7 @@ Pode ser chamado no Dired sobre um arquivo, ou num buffer PDF, ou a partir de `~
 
 (defun my/contact-files ()
   "Org files in the contacts/ folder of the Denote directory (MyOrg#29)."
-  (directory-files (expand-file-name "contacts/" (denote-directory)) t "\\.org\\'"))
+  (directory-files (expand-file-name "contacts/" (car (denote-directories))) t "\\.org\\'"))
 
 (defun my/contact-links ()
   "Alist of (NAME . LINK) for the level-1 headings with CUSTOM_ID in contacts/.
@@ -980,7 +985,7 @@ Contacts are headings in contacts/, captured with key c."
             ("meeting" (format "* %s\n:PROPERTIES:\n%s%s:END:\n" title created belongs))))
          (denote-templates (cons (cons 'my-root root) denote-templates)))
     (denote title keywords 'org
-            (and (equal type "supervision") (expand-file-name "supervisions/" (denote-directory)))
+            (and (equal type "supervision") (expand-file-name "supervisions/" (car (denote-directories))))
             nil 'my-root signature)))
 
 (defun my/ticket-next-number (id)
@@ -1450,8 +1455,6 @@ items are dropped unless KEEP-HIDDEN."
 ;;   :view archive          review list (closed not archived, archived with open root)
 ;;   :view archive-warning  overview warning (closed > 14 days, archived with open root)
 
-(require 'cl-lib)
-(require 'subr-x)
 
 (defvar my/gtd-archive-warn-days 14
   "A closed project or ticket not archived after this many days triggers the overview warning.")
@@ -1469,11 +1472,11 @@ items are dropped unless KEEP-HIDDEN."
 ;;;; Files
 
 (defun my/gtd--archive-dir ()
-  (expand-file-name "archive/" (denote-directory)))
+  (expand-file-name "archive/" (car (denote-directories))))
 
 (defun my/gtd--in-org-p (file)
   "Non-nil if FILE is under the first Denote directory (~/Org), MyOrg#32."
-  (file-in-directory-p file (denote-directory)))
+  (file-in-directory-p file (car (denote-directories))))
 
 (defun my/gtd--archived-files ()
   "Project and ticket files inside archive/."
@@ -1519,7 +1522,7 @@ CLOSED-DAYS is the age in days of the CLOSED timestamp, or nil."
   (let ((file (or file (buffer-file-name) (user-error "Buffer is not visiting a file"))))
     (my/gtd--archive-check-type file)
     (unless (my/gtd--in-org-p file)
-      (user-error "Only files under %s are archived" (denote-directory)))
+      (user-error "Only files under %s are archived" (car (denote-directories))))
     (when (string-match-p "/archive/" file) (user-error "Already archived"))
     (unless (or (my/gtd--closed-p (car (my/gtd--root-closure file)))
                 (yes-or-no-p "Root heading is not DONE/KILL; archive anyway? "))
@@ -1534,7 +1537,7 @@ CLOSED-DAYS is the age in days of the CLOSED timestamp, or nil."
     (when (and (my/gtd--closed-p (car (my/gtd--root-closure file)))
                (not (yes-or-no-p "Root heading is still DONE/KILL; unarchive anyway? ")))
       (user-error "Aborted"))
-    (my/gtd--move-file file (denote-directory))))
+    (my/gtd--move-file file (car (denote-directories)))))
 
 ;;;; Headings
 
@@ -1624,8 +1627,6 @@ Root headings are left alone (project files are archived whole)."
 ;;   :view someday   headings tagged someday (keyword or not)
 ;;   :view broken    :BLOCKED_BY: links without target
 
-(require 'cl-lib)
-(require 'subr-x)
 
 (defvar my/gtd-review-days 7
   "Look-ahead window, in days, of the waiting and tickler views.")
@@ -2020,14 +2021,7 @@ next free Rnn, appended to the registry.  Defense IDs come from
    :prefix "n"
    :desc "Org Transclusion Mode" "t" #'org-transclusion-mode))
 
-;; (setq shell-file-name (executable-find "bash"))
-;; (setq-default vterm-shell "/usr/bin/fish")
-;; (setq-default explicit-shell-file-name "/usr/bin/fish")
-;; (setq-default explicit-shell-file-name shell-file-name
-;;               shell-file-name (executable-find "bash"))
-(setq shell-file-name "/usr/bin/bash")
-(setq-default explicit-shell-file-name "/usr/bin/bash")
-(setq-default vterm-shell "/usr/bin/bash")
+
 
 (use-package! flymake-vale
   :defer t
@@ -2050,67 +2044,6 @@ next free Rnn, appended to the registry.  Defense IDs come from
 ;;          (with-current-buffer buf (point-max))))
 ;;   (advice-add 'flymake-languagetool--pos-to-point
 ;;               :around #'my-flymake-languagetool--pos-to-point-safe))
-
-(setq rmh-elfeed-org-files '("~/Dropbox/Elfeed.org"))
-
-(map! :map elfeed-search-mode-map
-      :after elfeed-search
-      [remap kill-this-buffer] "q"
-      [remap kill-buffer] "q"
-      :n doom-leader-key nil
-      :n "q" #'+rss/quit
-      :n "e" #'elfeed-update
-      :n "r" #'elfeed-search-untag-all-unread
-      :n "u" #'elfeed-search-tag-all-unread
-      :n "s" #'elfeed-search-live-filter
-      :n "RET" #'elfeed-search-show-entry
-      :n "p" #'elfeed-show-pdf
-      :n "+" #'elfeed-search-tag-all
-      :n "-" #'elfeed-search-untag-all
-      :n "S" #'elfeed-search-set-filter
-      :n "b" #'elfeed-search-browse-url
-      :n "y" #'elfeed-search-yank)
-(map! :map elfeed-show-mode-map
-      :after elfeed-show
-      [remap kill-this-buffer] "q"
-      [remap kill-buffer] "q"
-      :n doom-leader-key nil
-      :nm "q" #'+rss/delete-pane
-      :nm "o" #'ace-link-elfeed
-      :nm "RET" #'org-ref-elfeed-add
-      :nm "n" #'elfeed-show-next
-      :nm "N" #'elfeed-show-prev
-      :nm "p" #'elfeed-show-pdf
-      :nm "+" #'elfeed-show-tag
-      :nm "-" #'elfeed-show-untag
-      :nm "s" #'elfeed-show-new-live-search
-      :nm "y" #'elfeed-show-yank)
-
-(after! elfeed-search
-  (set-evil-initial-state! 'elfeed-search-mode 'normal))
-(after! elfeed-show-mode
-  (set-evil-initial-state! 'elfeed-show-mode   'normal))
-
-(after! evil-snipe
-  (push 'elfeed-show-mode   evil-snipe-disabled-modes)
-  (push 'elfeed-search-mode evil-snipe-disabled-modes))
-
-(after! elfeed
-
-  (elfeed-org)
-  (use-package! elfeed-link)
-
-  (setq elfeed-search-filter "@4-month-ago +unread"
-        ;; elfeed-search-print-entry-function '+rss/elfeed-search-print-entry
-        elfeed-search-title-min-width 80
-        elfeed-show-entry-switch #'pop-to-buffer
-        elfeed-show-entry-delete #'+rss/delete-pane
-        ;; elfeed-show-refresh-function #'+rss/elfeed-show-refresh--better-style
-        shr-max-image-proportion 0.6)
-
-  (add-hook! 'elfeed-show-mode-hook (hide-mode-line-mode 1))
-  (add-hook! 'elfeed-search-update-hook #'hide-mode-line-mode)
-  )
 
 (use-package! org-alert
   :after org

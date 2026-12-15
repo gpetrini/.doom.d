@@ -89,10 +89,13 @@ Note: I have an SSD (~/~) and a HDD (~/HDD/~). Some files I prefer to save in my
 ;; Line numbers are pretty slow all around. The performance boost of
 ;; disabling them outweighs the utility of always keeping them on.
 (setq org-support-shift-select t)
-(after! org
+;; ox-extra waits for ox: loading it inside (after! org) pulled every export
+;; backend, ESS and org-agenda into startup.
+(after! ox
   (use-package! ox-extra
     :config
-    (ox-extras-activate '(latex-header-blocks ignore-headlines)))
+    (ox-extras-activate '(latex-header-blocks ignore-headlines))))
+(after! org
   (setq org-indirect-buffer-display 'dedicated-frame)
 
   ;; GTD vocabulary (MyOrg#12); a single sequence, so S-left/right cycle only these.
@@ -288,7 +291,7 @@ This just configures spelling and grammar checking support.
 ** General
 
 #+begin_src emacs-lisp
-(setq! tree-sitter-load-path '( "/home/gpetrini/.config/emacs/tree-sitter/" "/home/gpetrini/.config/emacs/.local/straight/build-29.3/tree-sitter-langs/bin/" "/home/gpetrini/.tree-sitter/bin/")
+(setopt tree-sitter-load-path '( "/home/gpetrini/.config/emacs/tree-sitter/" "/home/gpetrini/.config/emacs/.local/straight/build-29.3/tree-sitter-langs/bin/" "/home/gpetrini/.tree-sitter/bin/")
        )
 #+end_src
 
@@ -387,8 +390,8 @@ ado-cus.el changed to include fake time
 ** Julia
 
 #+begin_src emacs-lisp :tangle no
-(setq! julia-snail-executable "~/.juliaup/bin/julia")
-(setq! eglot-jl-julia-command "/home/gpetrini/.juliaup/bin/julia")
+(setopt julia-snail-executable "~/.juliaup/bin/julia")
+(setopt eglot-jl-julia-command "/home/gpetrini/.juliaup/bin/julia")
 #+end_src
 
 #+RESULTS:
@@ -523,7 +526,7 @@ ado-cus.el changed to include fake time
 ;;
 ;; Vantagem sobre o minted: nada roda fora do Emacs, logo nao ha dependencia de
 ;; pygmentize, de -shell-escape para o codigo, nem cache _minted-*/ em disco.
-(setq org-latex-listings 'engraved
+(setq org-latex-src-block-backend 'engraved
       org-latex-engraved-theme 'doom-one-light)
 
 ;; (1) Garante o modo do R na exportacao. Preso ao ox-latex, que so carrega na
@@ -611,7 +614,7 @@ citecolor=blue,filecolor=blue,menucolor=blue,urlcolor=blue"
 
         ))
 
-(require 'ox-latex)
+(after! ox-latex
 ;; This is for when you don't want any default packages, and you want
 ;; to declare them all yourself.
 (add-to-list 'org-latex-classes
@@ -713,7 +716,7 @@ citecolor=blue,filecolor=blue,menucolor=blue,urlcolor=blue"
                ("\\subsection{%s}" . "\\subsection*{%s}")
                ("\\subsubsection{%s}" . "\\subsubsection*{%s}")
                ("\\paragraph{%s}" . "\\paragraph*{%s}")
-               ("\\subparagraph{%s}" . "\\subparagraph*{%s}")))
+               ("\\subparagraph{%s}" . "\\subparagraph*{%s}"))))
 #+end_src
 
 #+RESULTS:
@@ -750,9 +753,9 @@ Waiting until tool module is updated.
 
 #+begin_src emacs-lisp
 
-(setq! org-cite-csl-styles-dir "~/Zotero/styles")
+(setopt org-cite-csl-styles-dir "~/Zotero/styles")
 
-(setq! ;; FIXME Generalize
+(setopt ;; FIXME Generalize
  citar-bibliography '("~/Org/zotero_refs.bib")
  citar-library-paths '("/HDD/PDFs/")
  citar-notes-paths '("~/Org")
@@ -1118,8 +1121,10 @@ The following config is necessary to make per-projects files in the server
 #+begin_src emacs-lisp
 
 
+;; :demand: my/denote-files-of-type, the GTD views and capture call denote
+;; functions that have no autoload.
 (use-package! denote
-  :defer t
+  :demand t
   :config
   (setq
    denote-save-buffers nil
@@ -1135,10 +1140,10 @@ The following config is necessary to make per-projects files in the server
   :after denote
   )
 
-;; MyOrg#32: ~/Org first, since `(denote-directory)' returns the car
+;; MyOrg#32: ~/Org first, since `(car (denote-directories))' is the default
 ;; (archive, contacts, new files). DossIE docs/ (ADRs, research notes) stay
 ;; out of prompts; nothing links to them with denote:.
-(setq! denote-directory (mapcar #'expand-file-name
+(setopt denote-directory (mapcar #'expand-file-name
                                 '("~/Org/" "~/Documents/Reviews/" "~/Documents/DossIE/"))
        denote-excluded-files-regexp "/Documents/DossIE/docs/")
 
@@ -1146,12 +1151,12 @@ The following config is necessary to make per-projects files in the server
 (use-package! citar-denote
   :defer t
   :init
-  (citar-denote-mode)
+  (after! (:any citar denote) (citar-denote-mode))
   )
 (defun my-denote-find-journal-file (name)
   "Return denote journal file matching NAME slug, or nil."
   (let ((slug (downcase (replace-regexp-in-string "[^a-z0-9]+" "-" name))))
-    (car (denote-directory-files-matching-regexp
+    (car (denote-directory-files
           (concat "--" slug ".*__.*journal")))))
 
 (defun my-denote-journal-link-for-template ()
@@ -1169,7 +1174,7 @@ The following config is necessary to make per-projects files in the server
             (denote-retrieve-filename-identifier file)
             name)))
 
-(setq! denote-templates
+(setopt denote-templates
        '((biblio . "
 
 ,* Metadata
@@ -1293,9 +1298,9 @@ Pode ser chamado no Dired sobre um arquivo, ou num buffer PDF, ou a partir de `~
      ((and buffer-file-name (string-equal (file-name-extension buffer-file-name) "pdf"))
       buffer-file-name)
      (t
-      (let ((inbox-dir (expand-file-name "inbox/" (denote-directory))))
+      (let ((inbox-dir (expand-file-name "inbox/" (car (denote-directories)))))
         (read-file-name "Selecione a nota PDF para Refile: "
-                        (if (file-directory-p inbox-dir) inbox-dir (denote-directory))
+                        (if (file-directory-p inbox-dir) inbox-dir (car (denote-directories)))
                         nil t))))))
   (unless (and file (file-exists-p file))
     (user-error "Nenhum arquivo PDF válido fornecido"))
@@ -1311,12 +1316,12 @@ Pode ser chamado no Dired sobre um arquivo, ou num buffer PDF, ou a partir de `~
          (raw-keywords (plist-get meta :keywords))
          (default-keywords (if raw-keywords (string-join raw-keywords ",") "meeting"))
          (keywords (denote-keywords-prompt "Palavras-chave: " default-keywords))
-         (target-dir (file-name-as-directory (expand-file-name dest (denote-directory))))
+         (target-dir (file-name-as-directory (expand-file-name dest (car (denote-directories)))))
          (date-val (let ((raw-date (plist-get meta :date)))
                      (if (and raw-date (not (string-empty-p raw-date)))
                          raw-date
                        (format-time-string "%Y-%m-%d" (file-attribute-modification-time (file-attributes file))))))
-         (id (denote-get-identifier (denote-valid-date-p date-val)))
+         (id (funcall denote-get-identifier-function nil (denote-valid-date-p date-val)))
          (new-name (denote-format-file-name target-dir id keywords title ".pdf" nil)))
     (unless (file-directory-p target-dir)
       (make-directory target-dir t))
@@ -2007,7 +2012,7 @@ COUNTS is read as numbers separated by spaces, e.g. \"0 2\"."
 
 (defun my/contact-files ()
   "Org files in the contacts/ folder of the Denote directory (MyOrg#29)."
-  (directory-files (expand-file-name "contacts/" (denote-directory)) t "\\.org\\'"))
+  (directory-files (expand-file-name "contacts/" (car (denote-directories))) t "\\.org\\'"))
 
 (defun my/contact-links ()
   "Alist of (NAME . LINK) for the level-1 headings with CUSTOM_ID in contacts/.
@@ -2167,7 +2172,7 @@ Contacts are headings in contacts/, captured with key c."
             ("meeting" (format "* %s\n:PROPERTIES:\n%s%s:END:\n" title created belongs))))
          (denote-templates (cons (cons 'my-root root) denote-templates)))
     (denote title keywords 'org
-            (and (equal type "supervision") (expand-file-name "supervisions/" (denote-directory)))
+            (and (equal type "supervision") (expand-file-name "supervisions/" (car (denote-directories))))
             nil 'my-root signature)))
 
 (defun my/ticket-next-number (id)
@@ -2674,8 +2679,6 @@ items are dropped unless KEEP-HIDDEN."
 ;;   :view archive          review list (closed not archived, archived with open root)
 ;;   :view archive-warning  overview warning (closed > 14 days, archived with open root)
 
-(require 'cl-lib)
-(require 'subr-x)
 
 (defvar my/gtd-archive-warn-days 14
   "A closed project or ticket not archived after this many days triggers the overview warning.")
@@ -2693,11 +2696,11 @@ items are dropped unless KEEP-HIDDEN."
 ;;;; Files
 
 (defun my/gtd--archive-dir ()
-  (expand-file-name "archive/" (denote-directory)))
+  (expand-file-name "archive/" (car (denote-directories))))
 
 (defun my/gtd--in-org-p (file)
   "Non-nil if FILE is under the first Denote directory (~/Org), MyOrg#32."
-  (file-in-directory-p file (denote-directory)))
+  (file-in-directory-p file (car (denote-directories))))
 
 (defun my/gtd--archived-files ()
   "Project and ticket files inside archive/."
@@ -2743,7 +2746,7 @@ CLOSED-DAYS is the age in days of the CLOSED timestamp, or nil."
   (let ((file (or file (buffer-file-name) (user-error "Buffer is not visiting a file"))))
     (my/gtd--archive-check-type file)
     (unless (my/gtd--in-org-p file)
-      (user-error "Only files under %s are archived" (denote-directory)))
+      (user-error "Only files under %s are archived" (car (denote-directories))))
     (when (string-match-p "/archive/" file) (user-error "Already archived"))
     (unless (or (my/gtd--closed-p (car (my/gtd--root-closure file)))
                 (yes-or-no-p "Root heading is not DONE/KILL; archive anyway? "))
@@ -2758,7 +2761,7 @@ CLOSED-DAYS is the age in days of the CLOSED timestamp, or nil."
     (when (and (my/gtd--closed-p (car (my/gtd--root-closure file)))
                (not (yes-or-no-p "Root heading is still DONE/KILL; unarchive anyway? ")))
       (user-error "Aborted"))
-    (my/gtd--move-file file (denote-directory))))
+    (my/gtd--move-file file (car (denote-directories)))))
 
 ;;;; Headings
 
@@ -2851,8 +2854,6 @@ Root headings are left alone (project files are archived whole)."
 ;;   :view someday   headings tagged someday (keyword or not)
 ;;   :view broken    :BLOCKED_BY: links without target
 
-(require 'cl-lib)
-(require 'subr-x)
 
 (defvar my/gtd-review-days 7
   "Look-ahead window, in days, of the waiting and tickler views.")
@@ -3499,14 +3500,6 @@ next free Rnn, appended to the registry.  Defense IDs come from
 * Shells
 
 #+begin_src emacs-lisp
-;; (setq shell-file-name (executable-find "bash"))
-;; (setq-default vterm-shell "/usr/bin/fish")
-;; (setq-default explicit-shell-file-name "/usr/bin/fish")
-;; (setq-default explicit-shell-file-name shell-file-name
-;;               shell-file-name (executable-find "bash"))
-(setq shell-file-name "/usr/bin/bash")
-(setq-default explicit-shell-file-name "/usr/bin/bash")
-(setq-default vterm-shell "/usr/bin/bash")
 
 #+end_src
 
@@ -3714,13 +3707,13 @@ mu index
 
 ** Files
 
-#+begin_src emacs-lisp
+#+begin_src emacs-lisp :tangle no
 (setq rmh-elfeed-org-files '("~/Dropbox/Elfeed.org"))
 #+end_src
 
 ** Keybindings
 
-#+begin_src emacs-lisp
+#+begin_src emacs-lisp :tangle no
 (map! :map elfeed-search-mode-map
       :after elfeed-search
       [remap kill-this-buffer] "q"
@@ -3758,7 +3751,7 @@ mu index
 
 ** Usability enhancements
 
-#+begin_src emacs-lisp
+#+begin_src emacs-lisp :tangle no
 (after! elfeed-search
   (set-evil-initial-state! 'elfeed-search-mode 'normal))
 (after! elfeed-show-mode
@@ -3771,7 +3764,7 @@ mu index
 
 ** Visual enhancements
 
-#+begin_src emacs-lisp
+#+begin_src emacs-lisp :tangle no
 (after! elfeed
 
   (elfeed-org)
