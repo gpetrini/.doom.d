@@ -2049,6 +2049,41 @@ completion."
 (after! org
   (add-hook 'org-property-allowed-value-functions #'my/gtd-property-links))
 
+;; Light CRM over contacts/ (Lectures #217): interactions are a dated list in
+;; the body of the person's heading, before its first subheading.
+(defun my/contact-log (link text)
+  "Append \"- [DATE] TEXT\" to the interactions of the contact at LINK."
+  (interactive (list (my/contact-pick "Contact: ") (read-string "Interaction: ")))
+  (unless (string-match "\\[\\[denote:\\([^:]+\\)::#\\([^]]+\\)\\]" link)
+    (user-error "Not a contact link: %s" link))
+  (let ((file (denote-get-path-by-id (match-string 1 link)))
+        (id (match-string 2 link))
+        (line (format "- %s %s" (format-time-string "[%Y-%m-%d %a]") text)))
+    (with-current-buffer (find-file-noselect file)
+      (save-excursion
+        (goto-char (or (org-find-property "CUSTOM_ID" id)
+                       (user-error "No heading #%s in %s" id file)))
+        (let ((limit (save-excursion (org-end-of-subtree t t) (point)))
+              (meta (progn (org-end-of-meta-data t) (point))))
+          (goto-char (if (re-search-forward org-outline-regexp-bol limit t)
+                         (match-beginning 0)
+                       limit))
+          (skip-chars-backward " \t\n" meta)
+          (if (bolp) (insert line "\n") (insert "\n" line))))
+      (save-buffer))
+    (message "Logged: %s" line)))
+
+(defun my/contacts-students ()
+  "org-ql view of the student and PED contacts (Lectures #217)."
+  (interactive)
+  (org-ql-search (my/contact-files) '(and (level 1) (tags-local "aluno" "ped"))
+    :title "Alunos e PEDs"
+    :super-groups '((:name "PED" :tag "ped") (:name "Alunos" :tag "aluno"))))
+
+(map! :leader
+      :desc "Log contact interaction" "n i" #'my/contact-log
+      :desc "Students and PEDs" "n I" #'my/contacts-students)
+
 (defun my/capture-inbox-file ()
   "Return the single Denote inbox file."
   (or (car (my/denote-files-of-type "inbox"))
