@@ -288,15 +288,6 @@ This just configures spelling and grammar checking support.
 :ID:       ec24c007-5127-4bcc-b852-6b1526eecac8
 :END:
 
-** General
-
-#+begin_src emacs-lisp
-(setopt tree-sitter-load-path '( "/home/gpetrini/.config/emacs/tree-sitter/" "/home/gpetrini/.config/emacs/.local/straight/build-29.3/tree-sitter-langs/bin/" "/home/gpetrini/.tree-sitter/bin/")
-       )
-#+end_src
-
-#+RESULTS:
-
 ** Stata
 :PROPERTIES:
 :ID:       6a6a980c-7c79-462e-9cec-ec82d0dd6793

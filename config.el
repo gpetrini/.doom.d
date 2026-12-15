@@ -189,9 +189,6 @@
 ;; (unless (file-exists-p ispell-personal-dictionary)
 ;;   (write-region "" nil ispell-personal-dictionary nil 0))
 
-(setopt tree-sitter-load-path '( "/home/gpetrini/.config/emacs/tree-sitter/" "/home/gpetrini/.config/emacs/.local/straight/build-29.3/tree-sitter-langs/bin/" "/home/gpetrini/.tree-sitter/bin/")
-       )
-
 (after! python
   (set-eglot-client! '(python-mode python-ts-mode) '("ty" "server")))
 
