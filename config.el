@@ -1809,7 +1809,18 @@ Tickler and WAIT have their own blocks; someday is hidden as in the overview."
        :desc "Engage" "e" #'my/gtd-engage
        :desc "Engage by context" "t" #'my/gtd-engage-tagged
        :desc "Overview" "o" #'my/gtd-overview
+       :desc "Archive closed headings" "a" #'my/archive-closed-headings
+       :desc "Import Google Tasks" "i" #'my/gtasks-import
        :desc "Help" "h" #'my/gtd-help))
+
+(load! "lisp/gtasks-import")
+
+(defun my/gtasks-import-before-view (&rest _)
+  "Start `my/gtasks-import' in the background; never block the GTD view."
+  (ignore-errors (my/gtasks-import)))
+
+(advice-add 'my/gtd-engage :before #'my/gtasks-import-before-view)
+(advice-add 'my/gtd-overview :before #'my/gtasks-import-before-view)
 
 ;; MyOrg#33 Pareceres como projetos no Reviews.
 ;; Design: MyOrg#23 Estruturas de leitura, pareceres e orientações.

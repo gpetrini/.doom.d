@@ -146,3 +146,11 @@
 (package! org-auto-tangle)
 
 (package! org-contacts)
+
+;; Doom #18: Google Tasks capture; org-gtasks is not on MELPA and does not
+;; declare its request/deferred dependencies.
+(package! org-gtasks
+  :recipe (:type git :repo "https://git.sr.ht/~jmasson/org-gtasks")
+  :pin "869b43e3f78a810f8e25207e29dbde5df135a96d")
+(package! request)
+(package! deferred)
