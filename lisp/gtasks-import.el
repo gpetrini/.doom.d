@@ -2,7 +2,6 @@
 ;; Tangled from config.org, section "Google Tasks: captura pelo celular"; edit there.
 ;; Ticket: Doom #18 (20261209T155615).
 
-(require 'org)
 (require 'iso8601)
 (require 'seq)
 (require 'subr-x)

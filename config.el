@@ -780,7 +780,15 @@ Pode ser chamado no Dired sobre um arquivo, ou num buffer PDF, ou a partir de `~
 (map! :leader
       :desc "Refile Cornell PDF note" "n c" #'my/denote-cornell-refile)
 
-(load! "lisp/topic-links")
+;; Autoloaded, not load!ed: the file requires org, and loading it at startup
+;; pulled org, org-agenda, ox-latex and ESS into every launch.
+(dolist (fn '(my/denote-suggest-links my/topic-links-apply-pair
+              my/topic-links-apply-proposals my/topic-links-corpus
+              my/topic-links-candidates my/topic-links-cited
+              my/topic-links-batch my/topic-links-batch-by-citations))
+  (autoload fn (expand-file-name "lisp/topic-links" doom-user-dir) nil
+            (memq fn '(my/denote-suggest-links my/topic-links-apply-proposals
+                       my/topic-links-batch-by-citations))))
 (map! :leader :desc "Suggest See also links" "n L" #'my/denote-suggest-links)
 
 (setq org-agenda-time-grid
