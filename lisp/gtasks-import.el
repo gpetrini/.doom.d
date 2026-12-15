@@ -112,7 +112,10 @@ Refuse when FILE's buffer has unsaved changes."
   "Open the browser for the one-time Google login.
 The refresh token lands in `my/gtasks-directory'."
   (interactive)
-  (org-gtasks-request-auth (my/gtasks-account)))
+  ;; Bind first: the interpreter looks up the function before evaluating
+  ;; arguments, and `my/gtasks-account' is what loads org-gtasks.
+  (let ((account (my/gtasks-account)))
+    (org-gtasks-request-auth account)))
 
 (defun my/gtasks--request (method url params on-success on-error &optional retried)
   "Call the Tasks API; on 401 refresh the access token once and retry.
