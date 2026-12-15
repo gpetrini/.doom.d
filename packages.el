@@ -153,4 +153,5 @@
   :recipe (:type git :repo "https://git.sr.ht/~jmasson/org-gtasks")
   :pin "869b43e3f78a810f8e25207e29dbde5df135a96d")
 (package! request)
+(package! request-deferred)
 (package! deferred)
