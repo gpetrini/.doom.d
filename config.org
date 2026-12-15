@@ -2074,15 +2074,18 @@ completion."
     (message "Logged: %s" line)))
 
 (defun my/contacts-students ()
-  "org-ql view of the student and PED contacts (Lectures #217)."
+  "org-ql view of the student, PED and supervisee contacts (Lectures #217)."
   (interactive)
-  (org-ql-search (my/contact-files) '(and (level 1) (tags-local "aluno" "ped"))
-    :title "Alunos e PEDs"
-    :super-groups '((:name "PED" :tag "ped") (:name "Alunos" :tag "aluno"))))
+  (org-ql-search (my/contact-files)
+    '(and (level 1) (tags-local "aluno" "ped" "orientando"))
+    :title "Alunos, PEDs e orientandos"
+    :super-groups '((:name "Orientandos" :tag "orientando")
+                    (:name "PED" :tag "ped")
+                    (:name "Alunos" :tag "aluno"))))
 
 (map! :leader
       :desc "Log contact interaction" "n i" #'my/contact-log
-      :desc "Students and PEDs" "n I" #'my/contacts-students)
+      :desc "Students, PEDs, supervisees" "n I" #'my/contacts-students)
 
 (defun my/capture-inbox-file ()
   "Return the single Denote inbox file."
@@ -2129,7 +2132,12 @@ Priority and effort are prompted and omitted when left empty."
            (my/contact-pick "Delegated to: "))))
 
 (defun my/capture-contact-file ()
-  (or (car (my/contact-files)) (user-error "No Org file in contacts/")))
+  "The only file in contacts/, or the one chosen among them (Lectures #217)."
+  (let ((files (or (my/contact-files) (user-error "No Org file in contacts/"))))
+    (if (cdr files)
+        (let ((names (mapcar (lambda (f) (cons (file-name-nondirectory f) f)) files)))
+          (cdr (assoc (completing-read "Contact file: " names nil t) names)))
+      (car files))))
 
 (defun my/capture-contact-template ()
   "Contact heading whose CUSTOM_ID is the slug of its name (MyOrg#29)."
