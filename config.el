@@ -17,6 +17,22 @@
 (after! gcmh
   (setq gcmh-low-cons-threshold (* 16 1024 1024)))
 
+;; Hide one expected warning only: undo-tree discards the saved history of a
+;; file that changed outside Emacs (git, sync, agents).  Every other message,
+;; including a corrupted history file, is still shown.  Do not widen this to
+;; `inhibit-message' or `warning-minimum-level'.
+(after! undo-tree
+  (defadvice! my/undo-tree-quiet-stale-history-a (fn &rest args)
+    :around #'undo-tree-load-history
+    (let ((orig (symbol-function 'message)))
+      (cl-letf (((symbol-function 'message)
+                 (lambda (format &rest rest)
+                   (unless (and (stringp format)
+                                (string-prefix-p "Buffer has been modified since undo-tree history"
+                                                 format))
+                     (apply orig format rest)))))
+        (apply fn args)))))
+
 ;; Use POSIX shell internally for Emacs subprocesses, while keeping Fish for interactive terminals
 (setq shell-file-name (executable-find "bash"))
 (setq-default vterm-shell "/usr/bin/fish"
