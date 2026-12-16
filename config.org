@@ -2716,7 +2716,7 @@ items are dropped unless KEEP-HIDDEN."
 ;; Design: MyOrg#17 Esquema de arquivamento.
 ;;
 ;; Commands: `my/denote-archive', `my/denote-unarchive',
-;; `my/archive-closed-headings'.
+;; `my/archive-closed-headings', `my/gtd-housekeeping'.
 ;; Dynamic block views (handled by `org-dblock-write:my-gtd'):
 ;;   :view archive          review list (closed not archived, archived with open root)
 ;;   :view archive-warning  overview warning (closed > 14 days, archived with open root)
@@ -2724,9 +2724,6 @@ items are dropped unless KEEP-HIDDEN."
 
 (defvar my/gtd-archive-warn-days 14
   "A closed project or ticket not archived after this many days triggers the overview warning.")
-
-(defvar my/gtd-archive-heading-days 7
-  "Closed headings older than this go to the archive sibling.")
 
 ;; Manual archiving of a heading follows the same scheme: SPC m s A (and
 ;; C-c C-x C-a) move it to the archive sibling, not to a separate _archive file.
@@ -2776,7 +2773,13 @@ CLOSED-DAYS is the age in days of the CLOSED timestamp, or nil."
         (buf (find-buffer-visiting file)))
     (make-directory dir t)
     (when buf (with-current-buffer buf (save-buffer)))
-    (rename-file file new)
+    ;; Tracked files are moved with `git mv' and staged with their pending
+    ;; changes; `vc-rename-file' would refuse a file edited since the last commit.
+    ;; Untracked files (or no repository) fall back to a plain rename.
+    (let ((default-directory (file-name-directory (expand-file-name file))))
+      (if (eq 0 (process-file "git" nil nil nil "mv" "--" (expand-file-name file) new))
+          (process-file "git" nil nil nil "add" "--" new)
+        (rename-file file new)))
     (when buf
       (with-current-buffer buf (set-visited-file-name new t t)))
     (message "Moved to %s" (abbreviate-file-name new))
@@ -2808,25 +2811,24 @@ CLOSED-DAYS is the age in days of the CLOSED timestamp, or nil."
 ;;;; Headings
 
 (defun my/archive-closed-headings ()
-  "Move DONE/KILL headings closed at least `my/gtd-archive-heading-days' ago
-to the archive sibling, in area and project files outside archive/.
-Root headings are left alone (project files are archived whole)."
+  "Move DONE/KILL headings to the archive sibling, in area, project and inbox
+files outside archive/.
+Root headings of area and project files are left alone (project files are
+archived whole); inbox items are top-level headings and are archived."
   (interactive)
   (require 'org-archive)
   (let ((count 0))
-    (dolist (file (my/denote-files-of-type "area" "project"))
+    (dolist (file (my/denote-files-of-type "area" "project" "inbox"))
       (with-current-buffer (find-file-noselect file)
-        (let (points)
+        (let ((min-level (if (member "inbox" (denote-extract-keywords-from-path file)) 1 2))
+              points)
           (org-with-wide-buffer
            (org-map-entries
             (lambda ()
-              (let ((closed (org-entry-get nil "CLOSED")))
-                (when (and (> (org-current-level) 1)
-                           (my/gtd--closed-p (org-get-todo-state))
-                           closed
-                           (<= (org-time-stamp-to-now closed) (- my/gtd-archive-heading-days))
-                           (not (org-in-archived-heading-p)))
-                  (push (point) points))))
+              (when (and (>= (org-current-level) min-level)
+                         (my/gtd--closed-p (org-get-todo-state))
+                         (not (org-in-archived-heading-p)))
+                (push (point) points)))
             nil 'file))
           ;; `points' is in reverse buffer order: archive bottom-up so
           ;; earlier positions stay valid.  Skip children of archived parents.
@@ -2840,6 +2842,17 @@ Root headings are left alone (project files are archived whole)."
             (when done (save-buffer))))))
     (message "Archived %d heading(s)" count)
     count))
+
+;;;; Housekeeping
+
+(defun my/gtd-housekeeping ()
+  "Archive everything DONE or KILL: headings, then whole project and ticket files."
+  (interactive)
+  (let ((headings (my/archive-closed-headings))
+        (files (my/gtd--closed-unarchived)))
+    (dolist (row files)
+      (my/denote-archive (car row)))
+    (message "Housekeeping: %d heading(s), %d file(s) archived" headings (length files))))
 
 ;;;; Dynamic block views
 
@@ -2906,7 +2919,7 @@ Root headings are left alone (project files are archived whole)."
 (defun my/gtd--view-inbox ()
   (my/gtd--table
    '("Item" "Criado")
-   (my/gtd--select (my/denote-files-of-type "inbox") '(level 1)
+   (my/gtd--select (my/denote-files-of-type "inbox") '(and (level 1) (not (tags "ARCHIVE")))
                    (lambda ()
                      (list (replace-regexp-in-string "|" "\\\\vert{}" (org-link-display-format (org-get-heading t t t t)))
                            (my/gtd--date-string (org-entry-get nil "CREATED")))))))
@@ -3045,11 +3058,15 @@ Tickler and WAIT have their own blocks; someday is hidden as in the overview."
                     (org-agenda-skip-function #'my/gtd--skip-hidden)
                     (org-super-agenda-groups my/gtd--by-area)))
       (todo "STRT" ((org-agenda-overriding-header "Em andamento (STRT)"))))
-     ((org-agenda-prefix-format my/gtd--agenda-prefix)))))
+     ((org-agenda-prefix-format my/gtd--agenda-prefix)
+      (org-agenda-skip-scheduled-if-done t)
+      (org-agenda-skip-deadline-if-done t)))))
 
 (defun my/gtd-engage ()
-  "Live engage view over the GTD files (MyOrg#39)."
+  "Run `my/gtd-housekeeping', then the live engage view (MyOrg#39)."
   (interactive)
+  ;; A failed archive is reported and must not block the view.
+  (with-demoted-errors "Housekeeping: %S" (my/gtd-housekeeping))
   (org-agenda nil "g"))
 
 (defun my/gtd-engage-tagged (tag)
@@ -3082,7 +3099,7 @@ Tickler and WAIT have their own blocks; someday is hidden as in the overview."
        :desc "Engage" "e" #'my/gtd-engage
        :desc "Engage by context" "t" #'my/gtd-engage-tagged
        :desc "Overview" "o" #'my/gtd-overview
-       :desc "Archive closed headings" "a" #'my/archive-closed-headings
+       :desc "Housekeeping (archive closed)" "a" #'my/gtd-housekeeping
        :desc "Import Google Tasks" "i" #'my/gtasks-import
        :desc "Help" "h" #'my/gtd-help))
 #+end_src
