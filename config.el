@@ -1139,6 +1139,23 @@ the agenda and `org-element' functions then fail on it."
 
 ;; Open the agenda files while Emacs is idle, so that the first agenda does
 ;; not pay for them.
+;; Preloaded buffers stay out of the workspace and are unreal (hidden from
+;; buffer switching) until shown in a window.
+(defvar-local my/org-preloaded nil
+  "Non-nil in a buffer opened by the preload and not yet shown.")
+(put 'my/org-preloaded 'permanent-local t)
+
+(defun my/org-preloaded-buffer-p (buffer)
+  (buffer-local-value 'my/org-preloaded buffer))
+
+(add-hook 'doom-unreal-buffer-functions #'my/org-preloaded-buffer-p)
+;; Before the workspace hook, which skips unreal buffers.
+(add-hook 'doom-switch-buffer-hook
+          (defun my/org-preloaded-unmark-h () (setq my/org-preloaded nil))
+          -90)
+
+(defvar persp-add-buffer-on-find-file)
+
 (defvar my/org-preload-queue nil
   "Agenda files still to be opened by `my/org-preload-step'.")
 
@@ -1150,9 +1167,11 @@ the agenda and `org-element' functions then fail on it."
         ;; Preloaded files stay out of the recent files list, and a file with
         ;; unsafe local variables must not prompt from a timer.
         (let ((recentf-exclude (list #'always))
-              (enable-local-variables :safe))
+              (enable-local-variables :safe)
+              (persp-add-buffer-on-find-file nil))
           (with-demoted-errors "Org preload: %S"
-            (find-file-noselect file t))))))
+            (with-current-buffer (find-file-noselect file t)
+              (setq my/org-preloaded t)))))))
   (if my/org-preload-queue
       (run-with-idle-timer (time-add (or (current-idle-time) 0) 0.5)
                            nil #'my/org-preload-step)
