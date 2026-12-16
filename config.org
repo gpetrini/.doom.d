@@ -2193,6 +2193,8 @@ Priority and effort are prompted and omitted when left empty."
            (file+function my/capture-target-file my/capture-goto-root)
            "* TODO %?\nSCHEDULED: %^{When}T\n:PROPERTIES:\n:CREATED: %U\n:END:\n%i"
            :kill-buffer t)
+          ("r" "Reading" entry (file+function my/reading-file my/reading-goto-root)
+           (function my/reading-capture-template) :kill-buffer t)
           ("c" "Contact" entry (file my/capture-contact-file)
            (function my/capture-contact-template) :kill-buffer t))))
 
@@ -3509,6 +3511,257 @@ In Org text outside a heading, run `org-timestamp' with ARG instead."
 (map! :after org :map org-mode-map "C-c ." #'my/gtd-act)
 (map! :after org-agenda :map org-agenda-mode-map "C-c ." #'my/gtd-act)
 (map! :after evil-org-agenda :map evil-org-agenda-mode-map :m "q" #'org-agenda-quit)
+#+end_src
+
+*** Reading list
+One Denote file (=--reading-list__…readinglist=) holds every reading under =* Readings=.
+A reading has no keyword while undecided; =TOREAD= (decided), =READING=, =READ= and =DROPPED= are local to that file, which stays out of the agenda files.
+Capture =r= fills it from Zotero (citar), a link or DOI (title from the page, metadata from CrossRef) or a bare title; missing fields read =TO FILL=.
+Turning a reading into =TOREAD= creates its own note (citar-denote when it has a citekey) and records it in =:NOTE:=.
+=SPC o g L= shows the list by state, grouped by the first link of =Linked to=.
+#+begin_src emacs-lisp
+;;;; Reading list
+
+(defconst my/reading-placeholder "TO FILL"
+  "Value of a reading's field still to be filled.")
+
+(defconst my/reading-file-regexp "--reading-list__.*readinglist\\.org\\'")
+
+(defun my/reading-file ()
+  "The Denote reading list."
+  (or (car (denote-directory-files my/reading-file-regexp nil t "/archive/"))
+      (user-error "No --reading-list__readinglist file in denote-directory")))
+
+(defun my/reading-goto-root ()
+  "Move to the \"Readings\" heading, created before the first heading if missing."
+  (goto-char (point-min))
+  (unless (re-search-forward "^\\* Readings[ \t]*$" nil t)
+    (goto-char (point-min))
+    (if (re-search-forward "^\\* " nil t)
+        (beginning-of-line)
+      (goto-char (point-max))
+      (unless (bolp) (insert "\n")))
+    (insert "* Readings\n")
+    (forward-line -1))
+  (beginning-of-line))
+
+(defun my/reading--clean (value)
+  "VALUE without BibTeX braces and line breaks, or nil when empty."
+  (when value
+    (let ((v (string-trim (replace-regexp-in-string
+                           "[ \t\n]+" " " (replace-regexp-in-string "[{}]" "" value)))))
+      (unless (string-empty-p v) v))))
+
+(defun my/reading--zotero-fields (key)
+  "Plist of the metadata of Zotero entry KEY, read by citar from the exported bib."
+  (cl-flet ((get (field) (my/reading--clean (citar-get-value field key))))
+    (list :citekey key :title (get "title") :author (get "author")
+          :year (let ((d (or (get "date") (get "year"))))
+                  (and d (substring d 0 (min 4 (length d)))))
+          :doi (get "doi") :url (get "url") :abstract (get "abstract"))))
+
+(defun my/reading--doi (string)
+  "The DOI contained in STRING, or nil."
+  (when (string-match "\\(10\\.[0-9]\\{4,9\\}/[^ \t\n?#]+\\)" string)
+    (match-string 1 string)))
+
+(defun my/reading--crossref (doi)
+  "Plist of the CrossRef metadata of DOI, or nil when the request fails."
+  (with-demoted-errors "CrossRef: %S"
+    (let ((buffer (url-retrieve-synchronously
+                   (concat "https://api.crossref.org/works/"
+                           (mapconcat #'url-hexify-string (split-string doi "/") "/"))
+                   t t 15)))
+      (when buffer
+        (with-current-buffer buffer
+          (unwind-protect
+              (progn
+                (goto-char (point-min))
+                (when (and (looking-at "HTTP/[0-9.]+ 200")
+                           (re-search-forward "\r?\n\r?\n" nil t))
+                  (let* ((msg (alist-get 'message
+                                         (json-parse-buffer :object-type 'alist
+                                                            :array-type 'list)))
+                         (authors (mapconcat (lambda (a) (alist-get 'family a))
+                                             (alist-get 'author msg) " and ")))
+                    (list :title (my/reading--clean (car (alist-get 'title msg)))
+                          :author (my/reading--clean authors)
+                          :year (let ((y (caar (alist-get 'date-parts (alist-get 'issued msg)))))
+                                  (and y (number-to-string y)))
+                          :abstract (my/reading--clean
+                                     (replace-regexp-in-string
+                                      "<[^>]+>" " " (or (alist-get 'abstract msg) "")))))))
+            (kill-buffer buffer)))))))
+
+(defun my/reading--link-fields ()
+  "Plist of a reading given by URL or DOI."
+  (let* ((input (string-trim (read-string "URL or DOI: ")))
+         (url-p (string-match-p "\\`https?://" input))
+         (doi (my/reading--doi input))
+         (meta (and doi (my/reading--crossref doi))))
+    (append (list :url (and url-p input) :doi doi)
+            (if (plist-get meta :title)
+                meta
+              (append (list :title (read-string
+                                    "Title: " (and url-p (ignore-errors
+                                                           (org-cliplink-retrieve-title-synchronously input)))))
+                      meta)))))
+
+(defun my/reading--duplicate (fields)
+  "Title of a reading with the citekey, DOI or URL of FIELDS, or nil."
+  (with-current-buffer (find-file-noselect (my/reading-file))
+    (org-with-wide-buffer
+     (cl-loop for (prop key) in '(("CITEKEY" :citekey) ("DOI" :doi) ("URL" :url))
+              for value = (plist-get fields key)
+              when (and value
+                        (progn (goto-char (point-min))
+                               (re-search-forward
+                                (format "^[ \t]*:%s:[ \t]+%s[ \t]*$" prop (regexp-quote value))
+                                nil t)))
+              return (org-get-heading t t t t)))))
+
+(defun my/reading--ask-links ()
+  "Denote links to areas, projects and tickets, picked until [done]."
+  (let ((cands (cons '("[done]")
+                     (mapcar (lambda (f) (cons (denote-retrieve-title-or-filename f 'org) f))
+                             (my/denote-files-of-type "area" "project" "ticket"))))
+        links file)
+    (while (setq file (cdr (assoc (completing-read "Linked to: " cands nil t) cands)))
+      (push (my/denote-link-string file) links))
+    (nreverse links)))
+
+(defun my/reading-entry (fields why links source &optional state)
+  "Org text of a reading with metadata FIELDS, WHY, LINKS, SOURCE and STATE."
+  (let ((get (lambda (key) (or (plist-get fields key) my/reading-placeholder))))
+    (concat "* " (if state (concat state " ") "") (funcall get :title) "\n"
+            ":PROPERTIES:\n"
+            (format-time-string ":CREATED: [%Y-%m-%d %a %H:%M]\n")
+            (mapconcat (lambda (p) (format ":%s: %s\n" (car p) (funcall get (cdr p))))
+                       '(("CITEKEY" . :citekey) ("AUTHOR" . :author) ("YEAR" . :year)
+                         ("DOI" . :doi) ("URL" . :url))
+                       "")
+            (if (string-empty-p source) "" (format ":SOURCE: %s\n" source))
+            ":END:\n"
+            "- Why :: " (if (string-empty-p why) my/reading-placeholder why) "\n"
+            "- Linked to :: " (if links (string-join links ", ") "none") "\n"
+            "- Abstract :: " (funcall get :abstract) "\n")))
+
+(defvar my/reading--pending nil
+  "Entry built by `my/reading-capture-template', inserted by the template.")
+
+(defun my/reading-take-pending ()
+  (prog1 my/reading--pending (setq my/reading--pending nil)))
+
+(defun my/reading-capture-template ()
+  "Ask for the reading and return a template that inserts it verbatim.
+The text goes through %(...) so that a % in a title or abstract is not an escape."
+  (let* ((fields (pcase (read-char-choice "Reading from: [z]otero [l]ink or DOI [t]itle "
+                                          '(?z ?l ?t))
+                   (?z (my/reading--zotero-fields (citar-select-ref)))
+                   (?l (my/reading--link-fields))
+                   (?t (list :title (read-string "Title: ")))))
+         (dup (my/reading--duplicate fields)))
+    (when (and dup (not (y-or-n-p (format "Already listed as \"%s\"; capture anyway? " dup))))
+      (user-error "Capture cancelled"))
+    (setq my/reading--pending
+          (my/reading-entry fields
+                            (read-string "Why: ")
+                            (my/reading--ask-links)
+                            (string-trim (read-string "Source (who or where; RET = none): "))))
+    "%(my/reading-take-pending)%?"))
+
+(defun my/reading--placeholder-p (value)
+  (or (null value) (equal value my/reading-placeholder)))
+
+(defun my/reading-link-zotero ()
+  "Fill the reading at point (Org or agenda) from a Zotero entry; filled fields are kept."
+  (interactive)
+  (let ((fields (my/reading--zotero-fields (citar-select-ref))))
+    (org-with-point-at (my/gtd--target)
+      (pcase-dolist (`(,prop . ,key) '(("CITEKEY" . :citekey) ("AUTHOR" . :author)
+                                       ("YEAR" . :year) ("DOI" . :doi) ("URL" . :url)))
+        (when (and (plist-get fields key)
+                   (my/reading--placeholder-p (org-entry-get nil prop)))
+          (org-entry-put nil prop (plist-get fields key))))
+      (when (and (plist-get fields :title)
+                 (equal (org-get-heading t t t t) my/reading-placeholder))
+        (org-edit-headline (plist-get fields :title)))
+      (when (plist-get fields :abstract)
+        (save-excursion
+          (when (re-search-forward
+                 (concat "^- Abstract :: " (regexp-quote my/reading-placeholder) "$")
+                 (save-excursion (outline-next-heading) (point)) t)
+            (replace-match (concat "- Abstract :: " (plist-get fields :abstract)) t t)))))))
+
+(defun my/reading-create-note ()
+  "Create the own note of the reading at point and record it in :NOTE:.
+An existing citar-denote note of the citekey is linked instead of a new one."
+  (interactive)
+  (let* ((marker (my/gtd--target))
+         (key (org-with-point-at marker (org-entry-get nil "CITEKEY")))
+         (key (if (and (my/reading--placeholder-p key)
+                       (y-or-n-p "No citekey: link it to Zotero first? "))
+                  (progn (org-with-point-at marker (my/reading-link-zotero))
+                         (org-with-point-at marker (org-entry-get nil "CITEKEY")))
+                key))
+         (file (if (my/reading--placeholder-p key)
+                   (denote (org-with-point-at marker (org-get-heading t t t t))
+                           (denote-keywords-prompt) 'org nil nil
+                           (alist-get 'biblio denote-templates))
+                 (or (car (gethash key (citar-denote--get-notes (list key))))
+                     (progn (citar-create-note key) (buffer-file-name))))))
+    (org-with-point-at marker
+      (org-entry-put nil "NOTE" (my/denote-link-string file)))
+    file))
+
+(defun my/reading--on-state-change ()
+  "A reading that becomes TOREAD gets its own note, once."
+  (when (and (equal org-state "TOREAD")
+             (buffer-file-name)
+             (string-match-p my/reading-file-regexp (buffer-file-name))
+             (not (org-entry-get nil "NOTE")))
+    (my/reading-create-note)))
+
+(add-hook 'org-after-todo-state-change-hook #'my/reading--on-state-change)
+
+(defun my/reading--year ()
+  (let ((year (org-entry-get nil "YEAR")))
+    (if (my/reading--placeholder-p year) "" year)))
+
+(defun my/reading--group (item)
+  "org-super-agenda :auto-map key: first link of the reading's Linked to item."
+  (let ((marker (get-text-property 0 'org-hd-marker item)))
+    (or (and marker
+             (org-with-point-at marker
+               (when (re-search-forward
+                      "^- Linked to :: \\[\\[denote:[^]]+\\]\\[\\([^]]+\\)\\]\\]"
+                      (save-excursion (outline-next-heading) (point)) t)
+                 (match-string-no-properties 1))))
+        "Not linked")))
+
+(after! org-agenda
+  (add-to-list
+   'org-agenda-custom-commands
+   '("L" "Reading list"
+     ((todo "READING" ((org-agenda-overriding-header "Reading")))
+      (todo "TOREAD" ((org-agenda-overriding-header "To read")))
+      (tags "LEVEL=2+TODO=\"\"" ((org-agenda-overriding-header "Undecided"))))
+     ((org-agenda-files (list (my/reading-file)))
+      (org-agenda-prefix-format "  %-5(my/reading--year) ")
+      (org-agenda-remove-tags t)
+      (org-super-agenda-groups '((:auto-map my/reading--group)))))))
+
+(defun my/reading-list-view ()
+  "Agenda view of the reading list; \\`q' closes what it opened."
+  (interactive)
+  (my/gtd--snapshot-agenda)
+  (org-agenda nil "L"))
+
+(map! :leader
+      (:prefix ("o g" . "GTD")
+       :desc "Reading list" "L" #'my/reading-list-view
+       :desc "Reading: link Zotero" "z" #'my/reading-link-zotero
+       :desc "Reading: create note" "N" #'my/reading-create-note))
 #+end_src
 
 *** Google Tasks: captura pelo celular (Doom #18)
