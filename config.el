@@ -1930,7 +1930,11 @@ Tickler and WAIT have their own blocks; someday is hidden as in the overview."
   (add-to-list
    'org-agenda-custom-commands
    '("g" "GTD engage (MyOrg#39)"
-     ((agenda "" ((org-agenda-span 'day)
+     ((tags "LEVEL=1"
+            ((org-agenda-overriding-header "Inbox (C-c . processa)")
+             (org-agenda-files (list (my/capture-inbox-file)))
+             (org-agenda-skip-function '(org-agenda-skip-entry-if 'todo 'done))))
+      (agenda "" ((org-agenda-span 'day)
                   (org-agenda-overriding-header "Agenda do dia")
                   (org-agenda-skip-function #'my/gtd--skip-agenda)))
       (tags-todo "TICKLER=\"t\"+SCHEDULED<=\"<today>\""
@@ -1948,6 +1952,7 @@ Tickler and WAIT have their own blocks; someday is hidden as in the overview."
 (defun my/gtd-engage ()
   "Run `my/gtd-housekeeping', then the live engage view (MyOrg#39)."
   (interactive)
+  (my/gtd--snapshot-agenda)
   ;; A failed archive is reported and must not block the view.
   (with-demoted-errors "Housekeeping: %S" (my/gtd-housekeeping))
   (my/gtd--with-id-table (org-agenda nil "g")))
@@ -1955,6 +1960,7 @@ Tickler and WAIT have their own blocks; someday is hidden as in the overview."
 (defun my/gtd-engage-tagged (tag)
   "NEXT items with context TAG, grouped by area (as `org-gtd-engage-tagged')."
   (interactive (list (completing-read "Contexto: " (mapcar #'car org-tag-alist) nil t)))
+  (my/gtd--snapshot-agenda)
   (let ((org-agenda-custom-commands
          `(("G" ,(concat "NEXT " tag) tags-todo ,(concat tag "/NEXT")
             ((org-agenda-prefix-format my/gtd--agenda-prefix)
@@ -1963,11 +1969,16 @@ Tickler and WAIT have their own blocks; someday is hidden as in the overview."
     (my/gtd--with-id-table (org-agenda nil "G"))))
 
 (defun my/gtd-overview ()
-  "Open the GTD overview and refresh its dblocks, without saving (MyOrg#25)."
+  "Open the GTD overview and refresh its dblocks (MyOrg#25).
+Nothing is saved until \\`q', which also closes what the view opened."
   (interactive)
-  (let ((file (car (denote-directory-files "--overview__overview\\.org\\'" nil t "/archive/"))))
+  (let ((before (buffer-list))
+        (file (car (denote-directory-files "--overview__overview\\.org\\'" nil t "/archive/"))))
     (unless file (user-error "No --overview__overview file in denote-directory"))
     (find-file file)
+    (unless my/gtd-overview-mode
+      (setq my/gtd--overview-before before)
+      (my/gtd-overview-mode 1))
     (my/gtd--with-id-table (org-update-all-dblocks))))
 
 (defun my/gtd-help ()
@@ -1985,6 +1996,251 @@ Tickler and WAIT have their own blocks; someday is hidden as in the overview."
        :desc "Housekeeping (archive closed)" "a" #'my/gtd-housekeeping
        :desc "Import Google Tasks" "i" #'my/gtasks-import
        :desc "Help" "h" #'my/gtd-help))
+
+;;;; Leaving a view
+
+(defvar my/gtd--agenda-before nil
+  "Buffers alive before the engage view was opened, or nil.")
+
+(defvar-local my/gtd--overview-before nil
+  "Buffers alive before the overview was opened.")
+
+(defun my/gtd--snapshot-agenda ()
+  "Remember the buffers alive before engage; a rebuild keeps the first list."
+  (unless (and my/gtd--agenda-before
+               (get-buffer (or (bound-and-true-p org-agenda-buffer-name) "*Org Agenda*")))
+    (setq my/gtd--agenda-before (buffer-list))))
+
+(defun my/gtd--org-file-buffer-p (buffer)
+  "Non-nil if BUFFER visits an Org file under the Denote directory."
+  (let ((file (buffer-file-name buffer)))
+    (and file
+         (with-current-buffer buffer (derived-mode-p 'org-mode))
+         (file-in-directory-p file (car (denote-directories))))))
+
+(defun my/gtd--close-view (before)
+  "Save every modified Org buffer, then kill the Org buffers not in BEFORE.
+A buffer that fails to save, or changed on disk, stays open and is reported."
+  (let (failed)
+    (dolist (buffer (buffer-list))
+      (when (and (buffer-modified-p buffer) (my/gtd--org-file-buffer-p buffer))
+        (with-current-buffer buffer
+          (if (verify-visited-file-modtime buffer)
+              (condition-case nil (save-buffer)
+                (error (push (buffer-name) failed)))
+            (push (buffer-name) failed)))))
+    (dolist (buffer (buffer-list))
+      (when (and (not (memq buffer before))
+                 (my/gtd--org-file-buffer-p buffer)
+                 (not (buffer-modified-p buffer)))
+        (kill-buffer buffer)))
+    (when failed
+      (message "Não salvos: %s" (string-join failed ", ")))))
+
+(defun my/gtd--after-agenda-quit (&rest _)
+  (when my/gtd--agenda-before
+    (my/gtd--close-view my/gtd--agenda-before)
+    (setq my/gtd--agenda-before nil)))
+
+(advice-add 'org-agenda-quit :after #'my/gtd--after-agenda-quit)
+
+(defun my/gtd-overview-quit ()
+  "Save the Org buffers and close the overview and what it opened."
+  (interactive)
+  (let ((overview (current-buffer))
+        (before my/gtd--overview-before))
+    ;; An overview already open before the command is closed too.
+    (my/gtd--close-view (remq overview before))
+    (when (buffer-live-p overview)
+      (bury-buffer overview))))
+
+(define-minor-mode my/gtd-overview-mode
+  "Bind \\`q' to leave the GTD overview."
+  :keymap (make-sparse-keymap))
+
+(after! evil
+  (evil-define-key* 'normal my/gtd-overview-mode-map "q" #'my/gtd-overview-quit)
+  (add-hook 'my/gtd-overview-mode-hook #'evil-normalize-keymaps))
+
+;;;; Acting on an item
+
+(defconst my/gtd-area-keys
+  '(("t" . "teaching") ("r" . "research") ("v" . "reviews") ("s" . "supervision")
+    ("a" . "administration") ("p" . "personal") ("w" . "workflow"))
+  "Key of the processing menu and the slug of the area file it sends to.")
+
+(defun my/gtd--target ()
+  "Marker of the heading of the agenda line, or of the heading at point."
+  (if (derived-mode-p 'org-agenda-mode)
+      (or (org-get-at-bol 'org-hd-marker) (user-error "No item on this line"))
+    (save-excursion (org-back-to-heading t) (point-marker))))
+
+(defun my/gtd--inbox-item-p (marker)
+  "Non-nil if MARKER is on a top-level heading of the inbox file."
+  (org-with-point-at marker
+    (let ((file (buffer-file-name (buffer-base-buffer))))
+      (and file
+           (member "inbox" (denote-extract-keywords-from-path file))
+           (= (org-current-level) 1)))))
+
+(defun my/gtd--flush-log ()
+  "Write the pending state-change note now, so that the save includes it."
+  (when (memq 'org-add-log-note (default-value 'post-command-hook))
+    (org-add-log-note)))
+
+(defun my/gtd--refresh ()
+  (when (derived-mode-p 'org-agenda-mode)
+    (my/gtd--with-id-table (org-agenda-redo))))
+
+(defun my/gtd--on-item (fn)
+  "Call FN on the target heading, save its file and refresh the agenda."
+  (org-with-point-at (my/gtd--target)
+    (funcall fn)
+    (my/gtd--flush-log)
+    (save-buffer))
+  (my/gtd--refresh))
+
+(defun my/gtd--shift (days)
+  "Move SCHEDULED (else DEADLINE) by DAYS; schedule from today if undated."
+  (let ((stamp (cond ((org-entry-get nil "SCHEDULED") org-scheduled-time-regexp)
+                     ((org-entry-get nil "DEADLINE") org-deadline-time-regexp))))
+    (if (not stamp)
+        (org-schedule nil (format "+%dd" days))
+      (save-excursion
+        (org-back-to-heading t)
+        (re-search-forward stamp (save-excursion (outline-next-heading) (point)))
+        (goto-char (match-beginning 1))
+        (org-timestamp-change days 'day)))))
+
+(defun my/gtd-act-schedule ()
+  (interactive)
+  (my/gtd--on-item (lambda () (call-interactively #'org-schedule))))
+
+(defun my/gtd-act-deadline ()
+  (interactive)
+  (my/gtd--on-item (lambda () (call-interactively #'org-deadline))))
+
+(defun my/gtd-act-day ()
+  (interactive)
+  (my/gtd--on-item (lambda () (my/gtd--shift 1))))
+
+(defun my/gtd-act-week ()
+  (interactive)
+  (my/gtd--on-item (lambda () (my/gtd--shift 7))))
+
+(defun my/gtd-act-unschedule ()
+  (interactive)
+  (my/gtd--on-item (lambda () (org-schedule '(4)))))
+
+(defun my/gtd-act-undeadline ()
+  (interactive)
+  (my/gtd--on-item (lambda () (org-deadline '(4)))))
+
+(defun my/gtd-act-state ()
+  (interactive)
+  (my/gtd--on-item (lambda () (call-interactively #'org-todo))))
+
+(defun my/gtd-act-done ()
+  (interactive)
+  (my/gtd--on-item (lambda () (org-todo "DONE"))))
+
+(defun my/gtd-act-kill ()
+  (interactive)
+  (my/gtd--on-item (lambda () (org-todo "KILL"))))
+
+(defun my/gtd--move (dest)
+  "Ask state and date of the inbox item, then refile it under the root of DEST."
+  (let* ((marker (my/gtd--target))
+         (state (pcase (read-char-choice "Estado: [n]ext [t]odo [w]ait [s]omeday "
+                                         '(?n ?t ?w ?s))
+                  (?n "NEXT") (?t "TODO") (?w "WAIT") (?s 'someday)))
+         (scheduled (org-with-point-at marker (org-entry-get nil "SCHEDULED")))
+         (delegate (when (equal state "WAIT") (my/contact-pick "Delegated to: ")))
+         (when-str (cond (scheduled nil)
+                         ((equal state "WAIT") (org-read-date nil nil nil "Follow up"))
+                         (t (read-string "SCHEDULED (RET pula; ex.: +2d, fri, 20): ")))))
+    (org-with-point-at marker
+      (if (eq state 'someday)
+          (progn (org-todo 'none) (org-toggle-tag "someday" 'on))
+        (org-todo state))
+      (my/gtd--flush-log)
+      (when (and when-str (not (string-empty-p when-str)))
+        (org-schedule nil (org-read-date nil nil when-str)))
+      (when delegate (org-entry-put nil "DELEGATED_TO" delegate))
+      (let ((source (current-buffer))
+            (target (find-file-noselect dest))
+            rfloc)
+        (with-current-buffer target
+          (org-with-wide-buffer
+           (my/capture-goto-root)
+           (setq rfloc (list (org-get-heading t t t t) dest nil (point)))))
+        (org-refile nil nil rfloc)
+        ;; Destination first: a failure in between duplicates, never loses.
+        (with-current-buffer target (save-buffer))
+        (with-current-buffer source (save-buffer))))
+    (my/gtd--refresh)
+    (message "Movido para %s" (denote-retrieve-title-or-filename dest 'org))))
+
+(defun my/gtd-process-area ()
+  "Send the inbox item to the area of the key that invoked this command."
+  (interactive)
+  (let ((slug (cdr (assoc (string last-command-event) my/gtd-area-keys))))
+    (my/gtd--move
+     (or (seq-find (lambda (f) (equal (denote-retrieve-filename-title f) slug))
+                   (my/denote-files-of-type "area"))
+         (user-error "No area file %s" slug)))))
+
+(defun my/gtd-process-project ()
+  (interactive)
+  (my/gtd--move (my/denote-pick "Project: " "project")))
+
+(after! org
+  (require 'transient)
+
+  (transient-define-prefix my/gtd-item-menu ()
+    "Act on the heading at point or on the agenda line."
+    ["Data"
+     ("s" "SCHEDULED" my/gtd-act-schedule)
+     ("d" "DEADLINE" my/gtd-act-deadline)
+     ("+" "Adiar 1 dia" my/gtd-act-day)
+     ("w" "Adiar 1 semana" my/gtd-act-week)
+     ("x" "Remover SCHEDULED" my/gtd-act-unschedule)
+     ("X" "Remover DEADLINE" my/gtd-act-undeadline)]
+    ["Estado"
+     ("t" "Escolher estado" my/gtd-act-state)
+     ("D" "DONE" my/gtd-act-done)
+     ("K" "KILL" my/gtd-act-kill)])
+
+  (transient-define-prefix my/gtd-inbox-menu ()
+    "Process the inbox item at point."
+    ["Mover para área"
+     ("t" "Teaching" my/gtd-process-area)
+     ("r" "Research" my/gtd-process-area)
+     ("v" "Reviews" my/gtd-process-area)
+     ("s" "Supervision" my/gtd-process-area)
+     ("a" "Administration" my/gtd-process-area)
+     ("p" "Personal" my/gtd-process-area)
+     ("w" "Workflow" my/gtd-process-area)
+     ("P" "Projeto..." my/gtd-process-project)]
+    ["Sem mover"
+     ("D" "DONE" my/gtd-act-done)
+     ("K" "KILL" my/gtd-act-kill)
+     ("c" "Reagendar" my/gtd-act-schedule)
+     ("." "Outras ações" my/gtd-item-menu)]))
+
+(defun my/gtd-act (&optional arg)
+  "Menu of the item: inbox processing or item actions.
+In Org text outside a heading, run `org-timestamp' with ARG instead."
+  (interactive "P")
+  (cond ((and (derived-mode-p 'org-mode) (not (org-at-heading-p)))
+         (org-timestamp arg))
+        ((my/gtd--inbox-item-p (my/gtd--target))
+         (my/gtd-inbox-menu))
+        (t (my/gtd-item-menu))))
+
+(map! :after org :map org-mode-map "C-c ." #'my/gtd-act)
+(map! :after org-agenda :map org-agenda-mode-map "C-c ." #'my/gtd-act)
+(map! :after evil-org-agenda :map evil-org-agenda-mode-map :m "q" #'org-agenda-quit)
 
 (load! "lisp/gtasks-import")
 
