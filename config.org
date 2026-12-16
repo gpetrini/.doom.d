@@ -2486,11 +2486,38 @@ Dependem de =my/denote-files-of-type= e =my/denote-link-string= (seção Agenda 
 
 ;;;; Collection
 
+;; `denote-get-path-by-id' lists every Denote file on each call, which made the
+;; views spend most of their time there.  Inside `my/gtd--with-id-table' the
+;; listing is done once.
+(defvar my/gtd--id-table nil
+  "Hash table from identifier to the files carrying it, or nil.")
+
+(defun my/gtd--make-id-table ()
+  (let ((table (make-hash-table :test #'equal)))
+    (dolist (file (denote-directory-files nil nil nil nil :has-identifier))
+      (push file (gethash (denote-retrieve-filename-identifier file) table)))
+    table))
+
+(defmacro my/gtd--with-id-table (&rest body)
+  "Run BODY with the identifier table, building it unless already bound."
+  (declare (indent 0))
+  `(let ((my/gtd--id-table (or my/gtd--id-table (my/gtd--make-id-table))))
+     ,@body))
+
+(defun my/gtd--path-by-id (id)
+  "Like `denote-get-path-by-id', using `my/gtd--id-table' when bound."
+  (if (not my/gtd--id-table)
+      (denote-get-path-by-id id)
+    (when-let* ((files (reverse (gethash id my/gtd--id-table))))
+      (if (cdr files)
+          (denote--get-path-by-id-pick-likely-authoritative-file files)
+        (car files)))))
+
 (defun my/gtd--link-file (link)
   "Return (FILE . CUSTOM-ID) for the first denote: link in LINK, or nil."
   (when (and link (string-match "denote:\\([0-9T]+\\)\\(?:::#\\([^]]+\\)\\)?" link))
     (let* ((cid (match-string 2 link))
-           (file (denote-get-path-by-id (match-string 1 link))))
+           (file (my/gtd--path-by-id (match-string 1 link))))
       (when file (cons file cid)))))
 
 (defun my/gtd--file-link (file)
@@ -2715,55 +2742,56 @@ items are dropped unless KEEP-HIDDEN."
 
 (defun org-dblock-write:my-gtd (params)
   "Dynamic block for the GTD views; see the commentary of gtd-views.el."
-  (let* ((start (point))
-         (view (plist-get params :view))
-         (items (unless (memq view '(archive archive-warning inbox someday members))
-                  (my/gtd--items (plist-get params :not-regexp) (eq view 'tickler))))
-         (horizon (lambda (it) (let ((d (plist-get it :days))) (and d (<= 0 d my/gtd-horizon-days))))))
-    (pcase view
-      ('commitments
-       (my/gtd--table
-        '("Data/hora" "Área" "Item")
-        (mapcar (lambda (it) (list (my/gtd--date-string (plist-get it :sched))
-                                   (my/gtd--name (plist-get it :area))
-                                   (format "[[%s][%s]]" (plist-get it :link) (plist-get it :heading))))
-                (my/gtd--sort (seq-filter (lambda (it) (and (plist-get it :timed) (funcall horizon it)))
-                                          items)))))
-      ('overdue
-       (my/gtd--items-table (seq-filter (lambda (it) (let ((d (plist-get it :days))) (and d (< d 0))))
-                                        items)))
-      ('upcoming
-       (my/gtd--items-table (seq-filter (lambda (it) (and (funcall horizon it) (not (plist-get it :timed))))
-                                        items)))
-      ('areas (my/gtd--view-areas items))
-      ('blocked
-       (my/gtd--table
-        '("Item bloqueado" "Bloqueado por" "Estado do bloqueador" "Prazo do bloqueado")
-        (cl-loop for it in (my/gtd--sort items)
-                 append (mapcar (lambda (b)
-                                  (list (format "[[%s][%s]]" (plist-get it :link) (plist-get it :heading))
-                                        (car b) (cdr b)
-                                        (my/gtd--date-string (plist-get it :date))))
-                                (plist-get it :blockers)))))
-      ('next-by-context (my/gtd--view-next-by-context items))
-      ('archive (my/gtd--view-archive))
-      ('inbox (my/gtd--view-inbox))
-      ('stalled (my/gtd--view-stalled items))
-      ('waiting (my/gtd--view-waiting items))
-      ('tickler (my/gtd--view-tickler items))
-      ('stale (my/gtd--view-stale items))
-      ('someday (my/gtd--view-someday))
-      ('broken (my/gtd--view-broken items))
-      ('archive-warning (my/gtd--view-archive-warning))
-      ('project
-       (let ((self (buffer-file-name)))
-         (my/gtd--items-table (seq-filter (lambda (it) (and (equal (plist-get it :project) self)
-                                                            (not (and (plist-get it :root)
-                                                                      (equal (plist-get it :file) self)))))
-                                          items))))
-      ('members (my/gtd--view-members (or (plist-get params :type) "ticket")))
-      (_ (user-error "my-gtd: unknown :view %S" view)))
-    (while (and (> (point) start) (eq (char-before) ?\n)) (delete-char -1))))
+  (my/gtd--with-id-table
+    (let* ((start (point))
+           (view (plist-get params :view))
+           (items (unless (memq view '(archive archive-warning inbox someday members))
+                    (my/gtd--items (plist-get params :not-regexp) (eq view 'tickler))))
+           (horizon (lambda (it) (let ((d (plist-get it :days))) (and d (<= 0 d my/gtd-horizon-days))))))
+      (pcase view
+        ('commitments
+         (my/gtd--table
+          '("Data/hora" "Área" "Item")
+          (mapcar (lambda (it) (list (my/gtd--date-string (plist-get it :sched))
+                                     (my/gtd--name (plist-get it :area))
+                                     (format "[[%s][%s]]" (plist-get it :link) (plist-get it :heading))))
+                  (my/gtd--sort (seq-filter (lambda (it) (and (plist-get it :timed) (funcall horizon it)))
+                                            items)))))
+        ('overdue
+         (my/gtd--items-table (seq-filter (lambda (it) (let ((d (plist-get it :days))) (and d (< d 0))))
+                                          items)))
+        ('upcoming
+         (my/gtd--items-table (seq-filter (lambda (it) (and (funcall horizon it) (not (plist-get it :timed))))
+                                          items)))
+        ('areas (my/gtd--view-areas items))
+        ('blocked
+         (my/gtd--table
+          '("Item bloqueado" "Bloqueado por" "Estado do bloqueador" "Prazo do bloqueado")
+          (cl-loop for it in (my/gtd--sort items)
+                   append (mapcar (lambda (b)
+                                    (list (format "[[%s][%s]]" (plist-get it :link) (plist-get it :heading))
+                                          (car b) (cdr b)
+                                          (my/gtd--date-string (plist-get it :date))))
+                                  (plist-get it :blockers)))))
+        ('next-by-context (my/gtd--view-next-by-context items))
+        ('archive (my/gtd--view-archive))
+        ('inbox (my/gtd--view-inbox))
+        ('stalled (my/gtd--view-stalled items))
+        ('waiting (my/gtd--view-waiting items))
+        ('tickler (my/gtd--view-tickler items))
+        ('stale (my/gtd--view-stale items))
+        ('someday (my/gtd--view-someday))
+        ('broken (my/gtd--view-broken items))
+        ('archive-warning (my/gtd--view-archive-warning))
+        ('project
+         (let ((self (buffer-file-name)))
+           (my/gtd--items-table (seq-filter (lambda (it) (and (equal (plist-get it :project) self)
+                                                              (not (and (plist-get it :root)
+                                                                        (equal (plist-get it :file) self)))))
+                                            items))))
+        ('members (my/gtd--view-members (or (plist-get params :type) "ticket")))
+        (_ (user-error "my-gtd: unknown :view %S" view)))
+      (while (and (> (point) start) (eq (char-before) ?\n)) (delete-char -1)))))
 
 ;;;; Export: denote: links as plain text (MyOrg#15, decision 5)
 
@@ -2820,15 +2848,24 @@ items are dropped unless KEEP-HIDDEN."
 
 (defun my/gtd--root-closure (file)
   "Return (STATE . CLOSED-DAYS) of the root heading of FILE.
-CLOSED-DAYS is the age in days of the CLOSED timestamp, or nil."
-  (with-current-buffer (find-file-noselect file)
-    (org-with-wide-buffer
-     (goto-char (point-min))
-     (unless (org-at-heading-p) (outline-next-heading))
-     (when (org-at-heading-p)
-       (let ((closed (org-entry-get nil "CLOSED")))
-         (cons (org-get-todo-state)
-               (and closed (- (org-time-stamp-to-now closed)))))))))
+CLOSED-DAYS is the age in days of the CLOSED timestamp, or nil.
+A file that is not open is read into a temporary buffer, so that the views
+do not leave a buffer behind for each archived file."
+  (let ((read (lambda ()
+                (org-with-wide-buffer
+                 (goto-char (point-min))
+                 (unless (org-at-heading-p) (outline-next-heading))
+                 (when (org-at-heading-p)
+                   (let ((closed (org-entry-get nil "CLOSED")))
+                     (cons (org-get-todo-state)
+                           (and closed (- (org-time-stamp-to-now closed)))))))))
+        (buffer (find-buffer-visiting file)))
+    (if buffer
+        (with-current-buffer buffer (funcall read))
+      (with-temp-buffer
+        (insert-file-contents file)
+        (delay-mode-hooks (org-mode))
+        (funcall read)))))
 
 (defun my/gtd--closed-p (state) (member state '("DONE" "KILL")))
 
@@ -3137,7 +3174,7 @@ Tickler and WAIT have their own blocks; someday is hidden as in the overview."
   (interactive)
   ;; A failed archive is reported and must not block the view.
   (with-demoted-errors "Housekeeping: %S" (my/gtd-housekeeping))
-  (org-agenda nil "g"))
+  (my/gtd--with-id-table (org-agenda nil "g")))
 
 (defun my/gtd-engage-tagged (tag)
   "NEXT items with context TAG, grouped by area (as `org-gtd-engage-tagged')."
@@ -3147,7 +3184,7 @@ Tickler and WAIT have their own blocks; someday is hidden as in the overview."
             ((org-agenda-prefix-format my/gtd--agenda-prefix)
              (org-agenda-skip-function #'my/gtd--skip-hidden)
              (org-super-agenda-groups my/gtd--by-area))))))
-    (org-agenda nil "G")))
+    (my/gtd--with-id-table (org-agenda nil "G"))))
 
 (defun my/gtd-overview ()
   "Open the GTD overview and refresh its dblocks, without saving (MyOrg#25)."
@@ -3155,7 +3192,7 @@ Tickler and WAIT have their own blocks; someday is hidden as in the overview."
   (let ((file (car (denote-directory-files "--overview__overview\\.org\\'" nil t "/archive/"))))
     (unless file (user-error "No --overview__overview file in denote-directory"))
     (find-file file)
-    (org-update-all-dblocks)))
+    (my/gtd--with-id-table (org-update-all-dblocks))))
 
 (defun my/gtd-help ()
   "Open the GTD help file (shortcuts and ticket workflow); keep it in step with this section."
