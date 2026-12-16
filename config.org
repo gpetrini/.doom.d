@@ -3387,7 +3387,9 @@ A buffer that fails to save, or changed on disk, stays open and is reported."
          (delegate (when (equal state "WAIT") (my/contact-pick "Delegated to: ")))
          (when-str (cond (scheduled nil)
                          ((equal state "WAIT") (org-read-date nil nil nil "Follow up"))
-                         (t (read-string "SCHEDULED (RET pula; ex.: +2d, fri, 20): ")))))
+                         (t (condition-case nil
+                                 (org-read-date nil nil nil "SCHEDULED (C-g pula)")
+                               (quit nil))))))
     (org-with-point-at marker
       (if (eq state 'someday)
           (progn (org-todo 'none) (org-toggle-tag "someday" 'on))
