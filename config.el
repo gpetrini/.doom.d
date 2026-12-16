@@ -2483,9 +2483,178 @@ An existing citar-denote note of the citekey is linked instead of a new one."
              (buffer-file-name)
              (string-match-p my/reading-file-regexp (buffer-file-name))
              (not (org-entry-get nil "NOTE")))
+    ;; Zotero tags first; a failure there (no key, offline) leaves
+    ;; SPC o g T for later and still makes the note.
+    (condition-case err
+        (unless (org-entry-get nil "ZOTERO_TAGS") (my/reading-to-zotero))
+      ((error quit) (message "Zotero skipped: %s" (error-message-string err)) (sit-for 2)))
     (my/reading-create-note)))
 
 (add-hook 'org-after-todo-state-change-hook #'my/reading--on-state-change)
+
+;;;; Zotero: vocabulary tags and items through the web API
+;; pass entry zotero.org: first line the API key (write access to the
+;; personal library), field user-id: the numeric library id.
+
+(defconst my/zotero-pass-entry "zotero.org")
+
+(defconst my/zotero-tag-regexp "\\`[a-z]+/[a-z0-9-]+\\'"
+  "Form of a vocabulary tag: facet/name, lower case.")
+
+(defun my/zotero-vocabulary-file ()
+  (or (car (denote-directory-files "--zotero-tag-vocabulary__" nil t "/archive/"))
+      (user-error "No --zotero-tag-vocabulary file in denote-directory")))
+
+(defun my/zotero-vocabulary ()
+  "Tags of the vocabulary file, in file order."
+  (with-temp-buffer
+    (insert-file-contents (my/zotero-vocabulary-file))
+    (let (tags)
+      (while (re-search-forward "^- =\\([a-z]+/[a-z0-9-]+\\)= ::" nil t)
+        (push (match-string-no-properties 1) tags))
+      (nreverse tags))))
+
+(defun my/zotero-vocabulary-add (tag)
+  "Add TAG to the vocabulary under its facet heading, created if missing."
+  (let ((facet (car (split-string tag "/"))))
+    (with-current-buffer (find-file-noselect (my/zotero-vocabulary-file))
+      (org-with-wide-buffer
+       (goto-char (point-min))
+       (if (re-search-forward (format "^\\* %s[ \t]*$" (regexp-quote facet)) nil t)
+           (org-end-of-subtree t)
+         (goto-char (point-max))
+         (insert "\n* " facet))
+       (unless (bolp) (insert "\n"))
+       (insert (format "- =%s= :: %s\n" tag my/reading-placeholder)))
+      (save-buffer))))
+
+(defun my/zotero-pick-tags ()
+  "Tags picked from the vocabulary; a new one enters it after confirmation."
+  (let* ((vocab (my/zotero-vocabulary))
+         (picked (completing-read-multiple "Zotero tags: " vocab)))
+    (seq-filter
+     (lambda (tag)
+       (or (member tag vocab)
+           (if (not (string-match-p my/zotero-tag-regexp tag))
+               (progn (message "Ignored %s: use facet/name, lower case" tag) (sit-for 1) nil)
+             (when (y-or-n-p (format "Add %s to the vocabulary? " tag))
+               (my/zotero-vocabulary-add tag)
+               t))))
+     picked)))
+
+(defun my/zotero--request (method path &optional data version)
+  "Call the Zotero web API; return (STATUS JSON)."
+  (require 'auth-source-pass)
+  (require 'json)
+  (let* ((key (or (auth-source-pass-get 'secret my/zotero-pass-entry)
+                  (user-error "No API key in pass entry %s" my/zotero-pass-entry)))
+         (user (or (auth-source-pass-get "user-id" my/zotero-pass-entry)
+                   (user-error "No user-id field in pass entry %s" my/zotero-pass-entry)))
+         (url-request-method method)
+         (url-request-extra-headers
+          `(("Zotero-API-Key" . ,key) ("Zotero-API-Version" . "3")
+            ,@(when data '(("Content-Type" . "application/json")))
+            ,@(when version
+                `(("If-Unmodified-Since-Version" . ,(format "%s" version))))))
+         (url-request-data (and data (encode-coding-string (json-encode data) 'utf-8)))
+         (buffer (url-retrieve-synchronously
+                  (format "https://api.zotero.org/users/%s/%s" user path) t t 20)))
+    (unless buffer (user-error "Zotero: no answer"))
+    (with-current-buffer buffer
+      (unwind-protect
+          (progn
+            (goto-char (point-min))
+            (let ((status (and (looking-at "HTTP/[0-9.]+ \\([0-9]+\\)")
+                               (string-to-number (match-string 1)))))
+              (re-search-forward "\r?\n\r?\n" nil t)
+              (skip-chars-forward " \t\r\n")
+              (list status
+                    (unless (eobp)
+                      (json-parse-buffer :object-type 'alist :array-type 'list
+                                         :null-object nil :false-object nil)))))
+        (kill-buffer buffer)))))
+
+(defun my/zotero-find-item (title doi)
+  "Data alist of the Zotero item with TITLE (and DOI, when given), or nil."
+  (pcase-let ((`(,status ,items)
+               (my/zotero--request
+                "GET" (format "items/top?q=%s&qmode=titleCreatorYear&limit=10"
+                              (url-hexify-string title)))))
+    (unless (eql status 200) (user-error "Zotero search failed (HTTP %s)" status))
+    (let ((data (mapcar (lambda (i) (alist-get 'data i)) items)))
+      (or (and doi (seq-find (lambda (d) (equal (downcase (or (alist-get 'DOI d) ""))
+                                                (downcase doi)))
+                             data))
+          (and (= (length data) 1) (car data))
+          (let ((cands (mapcar (lambda (d) (cons (format "%s (%s)" (alist-get 'title d)
+                                                         (alist-get 'date d))
+                                                 d))
+                               data)))
+            (and cands
+                 (cdr (assoc (completing-read "Zotero item: " (cons '("[none]") cands) nil t)
+                             cands))))))))
+
+(defun my/zotero--creators (authors)
+  "Zotero creators from AUTHORS, written \"Last, First and Last, First\"."
+  (vconcat
+   (mapcar (lambda (a)
+             (let ((parts (split-string a ", *")))
+               (if (cdr parts)
+                   `((creatorType . "author") (lastName . ,(car parts))
+                     (firstName . ,(string-join (cdr parts) " ")))
+                 `((creatorType . "author") (name . ,a)))))
+           (split-string authors " and " t "[ \t]+"))))
+
+(defun my/zotero--tags (tags)
+  (vconcat (mapcar (lambda (tag) `((tag . ,tag))) tags)))
+
+(defun my/reading-to-zotero ()
+  "Tag the Zotero item of the reading at point with vocabulary tags.
+A reading not yet in Zotero becomes a new item, from its own fields.
+The tags picked are also recorded in :ZOTERO_TAGS:."
+  (interactive)
+  (let* ((marker (my/gtd--target))
+         (field (lambda (prop)
+                  (let ((v (org-with-point-at marker (org-entry-get nil prop))))
+                    (unless (my/reading--placeholder-p v) v))))
+         (title (org-with-point-at marker (org-get-heading t t t t)))
+         (doi (funcall field "DOI"))
+         (item (my/zotero-find-item title doi))
+         (tags (my/zotero-pick-tags)))
+    (if item
+        (let ((status (car (my/zotero--request
+                            "PATCH" (concat "items/" (alist-get 'key item))
+                            `((tags . ,(my/zotero--tags
+                                        (seq-uniq (append (mapcar (lambda (tg) (alist-get 'tag tg))
+                                                                  (alist-get 'tags item))
+                                                          tags)))))
+                            (alist-get 'version item)))))
+          (unless (eql status 204) (user-error "Zotero refused the tags (HTTP %s)" status)))
+      (unless (y-or-n-p (format "\"%s\" is not in Zotero; create the item? " title))
+        (user-error "Not in Zotero: add it, then SPC o g T"))
+      (let* ((abstract (org-with-point-at marker
+                         (save-excursion
+                           (when (re-search-forward "^- Abstract :: \\(.*\\)$"
+                                                    (save-excursion (outline-next-heading) (point)) t)
+                             (match-string-no-properties 1)))))
+             (url (funcall field "URL"))
+             (result (my/zotero--request
+                      "POST" "items"
+                      (vector
+                       `((itemType . ,(if (and url (not doi)) "webpage" "journalArticle"))
+                         (title . ,title)
+                         (creators . ,(my/zotero--creators (or (funcall field "AUTHOR") "")))
+                         (date . ,(or (funcall field "YEAR") ""))
+                         ,@(when doi `((DOI . ,doi)))
+                         (url . ,(or url ""))
+                         (abstractNote . ,(if (my/reading--placeholder-p abstract) "" abstract))
+                         (tags . ,(my/zotero--tags tags)))))))
+        (unless (and (eql (car result) 200) (alist-get 'successful (cadr result))
+                     (not (alist-get 'failed (cadr result))))
+          (user-error "Zotero did not create the item: %S" (cadr result)))))
+    (org-with-point-at marker
+      (org-entry-put nil "ZOTERO_TAGS" (string-join tags " ")))
+    (message "Zotero: %s" (string-join tags ", "))))
 
 (defun my/reading--year ()
   (let ((year (org-entry-get nil "YEAR")))
@@ -2524,7 +2693,8 @@ An existing citar-denote note of the citekey is linked instead of a new one."
       (:prefix ("o g" . "GTD")
        :desc "Reading list" "L" #'my/reading-list-view
        :desc "Reading: link Zotero" "z" #'my/reading-link-zotero
-       :desc "Reading: create note" "N" #'my/reading-create-note))
+       :desc "Reading: create note" "N" #'my/reading-create-note
+       :desc "Reading: tag in Zotero" "T" #'my/reading-to-zotero))
 
 (load! "lisp/gtasks-import")
 
