@@ -2279,8 +2279,54 @@ next number of PARENT for a ticket otherwise, removed for other types."
   "Set `org-agenda-files' to the open GTD files (MyOrg#30).
 GTD files are area, project, ticket and inbox files outside archive/.
 Recomputed before each agenda, so new files need no restart."
+  (my/org-repair-buffers)
   (setq org-agenda-files
         (my/denote-files-of-type "area" "project" "ticket" "inbox")))
+
+(defun my/org-repair-buffers ()
+  "Restart the major mode of .org buffers left in `fundamental-mode'.
+A quit (C-g) while a file is being opened leaves its buffer that way, and
+the agenda and `org-element' functions then fail on it."
+  (dolist (buf (buffer-list))
+    (with-current-buffer buf
+      (when (and buffer-file-name
+                 (string-suffix-p ".org" buffer-file-name)
+                 (eq major-mode 'fundamental-mode)
+                 (not (bound-and-true-p find-file-literally)))
+        ;; Otherwise the mode hooks of the new mode would not run.
+        (kill-local-variable 'delay-mode-hooks)
+        (normal-mode)))))
+
+;; Open the agenda files while Emacs is idle, so that the first agenda does
+;; not pay for them.
+(defvar my/org-preload-queue nil
+  "Agenda files still to be opened by `my/org-preload-step'.")
+
+(defun my/org-preload-step ()
+  "Open queued files until input arrives, then wait for the next idle period."
+  (while (and my/org-preload-queue (not (input-pending-p)))
+    (let ((file (pop my/org-preload-queue)))
+      (unless (find-buffer-visiting file)
+        ;; Preloaded files stay out of the recent files list, and a file with
+        ;; unsafe local variables must not prompt from a timer.
+        (let ((recentf-exclude (list #'always))
+              (enable-local-variables :safe))
+          (with-demoted-errors "Org preload: %S"
+            (find-file-noselect file t))))))
+  (when my/org-preload-queue
+    (run-with-idle-timer (time-add (or (current-idle-time) 0) 0.5)
+                         nil #'my/org-preload-step)))
+
+(defun my/org-preload-start ()
+  "Queue the agenda files and open them."
+  (require 'org-agenda)
+  (require 'denote)
+  (my/agenda-files)
+  (setq my/org-preload-queue (copy-sequence org-agenda-files))
+  (my/org-preload-step))
+
+(unless noninteractive
+  (run-with-idle-timer 3 nil #'my/org-preload-start))
 
 (advice-add 'org-agenda :before #'my/agenda-files)
 (advice-add 'org-agenda-list :before #'my/agenda-files)
@@ -2848,6 +2894,7 @@ archived whole); inbox items are top-level headings and are archived."
 (defun my/gtd-housekeeping ()
   "Archive everything DONE or KILL: headings, then whole project and ticket files."
   (interactive)
+  (my/org-repair-buffers)
   (let ((headings (my/archive-closed-headings))
         (files (my/gtd--closed-unarchived)))
     (dolist (row files)
