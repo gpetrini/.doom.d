@@ -12,6 +12,11 @@
 (display-time-mode 1)                   ; Enable time in the mode-line
 (global-subword-mode 1)                 ; Iterate through CamelCase words
 
+;; gcmh lowers the threshold to 800 KB when idle, which makes timers trigger
+;; frequent collections, each one expensive with many Org buffers open.
+(after! gcmh
+  (setq gcmh-low-cons-threshold (* 16 1024 1024)))
+
 ;; Use POSIX shell internally for Emacs subprocesses, while keeping Fish for interactive terminals
 (setq shell-file-name (executable-find "bash"))
 (setq-default vterm-shell "/usr/bin/fish"
