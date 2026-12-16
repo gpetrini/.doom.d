@@ -5211,6 +5211,75 @@ A skill revisar-inbox valida o heading e o move para o arquivo do grupo.
                  "* PENDENTE %^{Título} %^g\n:PROPERTIES:\n:ID: %(org-id-uuid)\n:CREATED: %U\n:VINCULO: unicamp\n:INICIO: %^u\n:FIM:\n:END:\n%?"
                  :empty-lines 1)
                t))
+
+;; Capture A: an act announced (e-mail, meeting) whose file is not at hand.
+;; It becomes an OBTER heading in the acervo catalog, which arquivar-documento
+;; completes when the file reaches etc/, plus a NEXT in Bureaucracy linked to
+;; it (DossIE ADR Estrutura do acervo normativo e changelog, items 18-20).
+(defconst my/dossie-act-types
+  '("lei" "estatuto" "regimento" "deliberacao" "resolucao" "instrucao_normativa"
+    "portaria" "edital" "formulario" "minuta" "procedimento")
+  "Type tags of the acervo catalog (its #+TAGS group).")
+
+(defun my/dossie-catalog-file ()
+  (or (car (directory-files "~/Documents/DossIE/acervo" t
+                            "--acervo-normativo__catalogo\\.org\\'"))
+      (user-error "No acervo-normativo catalog in ~/Documents/DossIE/acervo")))
+
+(defvar my/dossie--pending nil
+  "(TEXT TITLE CUSTOM_ID) of the act being captured with A.")
+
+(defun my/dossie-take-pending ()
+  (car my/dossie--pending))
+
+(defun my/dossie-pending-template ()
+  "Ask for the announced act; the heading goes through %(...) to keep % literal."
+  (let* ((title (read-string "Ato (título): "))
+         (type (completing-read "Tipo: " my/dossie-act-types nil t))
+         (emissor (string-trim (read-string "EMISSOR (ex.: CONSU, FAEPEX): ")))
+         (codigo (string-trim (read-string "CODIGO (ex.: FAEPEX-007-2025; RET = a definir): ")))
+         (custom-id (if (string-empty-p codigo)
+                        (format-time-string "obter-%Y%m%dT%H%M%S")
+                      codigo)))
+    (setq my/dossie--pending
+          (list (concat "* OBTER " title "  :" type ":\n"
+                        ":PROPERTIES:\n"
+                        ":ID:         " (org-id-uuid) "\n"
+                        ":CUSTOM_ID:  " custom-id "\n"
+                        (format-time-string ":CREATED:    [%Y-%m-%d %a %H:%M]\n")
+                        ":CODIGO:     " codigo "\n"
+                        ":EMISSOR:    " emissor "\n"
+                        ":PUBLICACAO:\n:VIGENCIA:\n:URL:\n:ARQUIVO:\n:END:\n")
+                title custom-id))
+    "%(my/dossie-take-pending)Anunciado em: %a\n%?"))
+
+(defun my/dossie-pending-action ()
+  "After capture A, a NEXT in Bureaucracy to obtain the act, linked to its heading."
+  (pcase-let ((`(,_ ,title ,custom-id) my/dossie--pending))
+    (setq my/dossie--pending nil)
+    (unless org-note-abort
+      (let ((area (seq-find (lambda (f) (equal (denote-retrieve-filename-title f) "bureaucracy"))
+                            (my/denote-files-of-type "area")))
+            (catalog (my/dossie-catalog-file)))
+        (with-current-buffer (find-file-noselect area)
+          (org-with-wide-buffer
+           (goto-char (point-max))
+           (unless (bolp) (insert "\n"))
+           (insert "** NEXT Obter e arquivar no DossIE: " title "\n"
+                   ":PROPERTIES:\n"
+                   (format-time-string ":CREATED: [%Y-%m-%d %a %H:%M]\n")
+                   (format ":DOSSIE: [[denote:%s::#%s][%s]]\n"
+                           (denote-retrieve-filename-identifier catalog) custom-id title)
+                   ":END:\n"))
+          (save-buffer))))))
+
+(after! org
+  (add-to-list 'org-capture-templates
+               '("A" "DossIE: ato anunciado, arquivo a obter" entry
+                 (file my/dossie-catalog-file)
+                 (function my/dossie-pending-template)
+                 :empty-lines 1 :after-finalize my/dossie-pending-action)
+               t))
 #+end_src
 
 * Org-auto-tangle
