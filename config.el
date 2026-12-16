@@ -1132,9 +1132,11 @@ the agenda and `org-element' functions then fail on it."
               (enable-local-variables :safe))
           (with-demoted-errors "Org preload: %S"
             (find-file-noselect file t))))))
-  (when my/org-preload-queue
-    (run-with-idle-timer (time-add (or (current-idle-time) 0) 0.5)
-                         nil #'my/org-preload-step)))
+  (if my/org-preload-queue
+      (run-with-idle-timer (time-add (or (current-idle-time) 0) 0.5)
+                           nil #'my/org-preload-step)
+    ;; Only now, so that the first check finds the files already open.
+    (org-alert-enable)))
 
 (defun my/org-preload-start ()
   "Queue the agenda files and open them."
@@ -2166,8 +2168,9 @@ next free Rnn, appended to the registry.  Defense IDs come from
         org-alert-notify-cutoff 10
         org-alert-notify-after-event-cutoff 30
         org-alert-time-match-string  "\\(?:SCHEDULED\\|DEADLINE\\):.*?<.*?\\([0-9]\\{2\\}:[0-9]\\{2\\}\\).*>")
-  (org-alert-enable)
-  )
+  ;; Check the GTD files only: before the first agenda `org-agenda-files' still
+  ;; covers all of `org-directory'.  `my/org-preload-step' enables the timer.
+  (advice-add 'org-alert-check :before #'my/agenda-files))
 
 (use-package! tempel
   :defer t
