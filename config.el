@@ -1001,6 +1001,9 @@ Priority and effort are prompted and omitted when left empty."
           ("w" "WAIT (delegated)" entry
            (file+function my/capture-target-file my/capture-goto-root)
            (function my/capture-wait-template) :kill-buffer t)
+          ("T" "Tickler in the inbox" entry (file my/capture-inbox-file)
+           "* %?\nSCHEDULED: %^{Show in the inbox on}t\n:PROPERTIES:\n:CREATED: %U\n:TICKLER: t\n:END:\n%i"
+           :kill-buffer t)
           ("t" "Tickler" entry
            (file+function my/capture-target-file my/capture-goto-root)
            "* TODO %?\nSCHEDULED: %^{Tickle on}t\n:PROPERTIES:\n:CREATED: %U\n:TICKLER: t\n:END:\n%i"
@@ -1937,6 +1940,13 @@ archived whole); inbox items are top-level headings and are archived."
   (when (my/gtd--hidden-p)
     (save-excursion (org-end-of-subtree t) (point))))
 
+(defun my/gtd--skip-inbox ()
+  "Skip closed inbox items and inbox ticklers scheduled after today."
+  (let ((time (org-get-scheduled-time (point))))
+    (when (or (org-entry-is-done-p)
+              (and time (> (time-to-days time) (org-today))))
+      (save-excursion (org-end-of-subtree t) (point)))))
+
 (defun my/gtd--skip-agenda ()
   "Skip tickler, WAIT and someday entries in the day block.
 Tickler and WAIT have their own blocks; someday is hidden as in the overview."
@@ -1952,7 +1962,7 @@ Tickler and WAIT have their own blocks; someday is hidden as in the overview."
      ((tags "LEVEL=1"
             ((org-agenda-overriding-header "Inbox (C-c . processa)")
              (org-agenda-files (list (my/capture-inbox-file)))
-             (org-agenda-skip-function '(org-agenda-skip-entry-if 'todo 'done))))
+             (org-agenda-skip-function #'my/gtd--skip-inbox)))
       (agenda "" ((org-agenda-span 'day)
                   (org-agenda-overriding-header "Agenda do dia")
                   (org-agenda-skip-function #'my/gtd--skip-agenda)))
@@ -2085,7 +2095,8 @@ A buffer that fails to save, or changed on disk, stays open and is reported."
 
 (defconst my/gtd-area-keys
   '(("t" . "teaching") ("r" . "research") ("v" . "reviews") ("s" . "supervision")
-    ("a" . "administration") ("p" . "personal") ("w" . "workflow"))
+    ("a" . "administration") ("b" . "bureaucracy") ("p" . "personal")
+    ("w" . "workflow"))
   "Key of the processing menu and the slug of the area file it sends to.")
 
 (defun my/gtd--target ()
@@ -2173,7 +2184,10 @@ A buffer that fails to save, or changed on disk, stays open and is reported."
          (state (pcase (read-char-choice "Estado: [n]ext [t]odo [w]ait [s]omeday "
                                          '(?n ?t ?w ?s))
                   (?n "NEXT") (?t "TODO") (?w "WAIT") (?s 'someday)))
-         (scheduled (org-with-point-at marker (org-entry-get nil "SCHEDULED")))
+         ;; An inbox tickler's date only revealed the item: ask a new one.
+         (tickler (org-with-point-at marker (org-entry-get nil "TICKLER")))
+         (scheduled (unless tickler
+                      (org-with-point-at marker (org-entry-get nil "SCHEDULED"))))
          (delegate (when (equal state "WAIT") (my/contact-pick "Delegated to: ")))
          (when-str (cond (scheduled nil)
                          ((equal state "WAIT") (org-read-date nil nil nil "Follow up"))
@@ -2185,6 +2199,9 @@ A buffer that fails to save, or changed on disk, stays open and is reported."
           (progn (org-todo 'none) (org-toggle-tag "someday" 'on))
         (org-todo state))
       (my/gtd--flush-log)
+      (when tickler
+        (org-entry-delete nil "TICKLER")
+        (org-schedule '(4)))
       (when (and when-str (not (string-empty-p when-str)))
         (org-schedule nil (org-read-date nil nil when-str)))
       (when delegate (org-entry-put nil "DELEGATED_TO" delegate))
@@ -2240,6 +2257,7 @@ A buffer that fails to save, or changed on disk, stays open and is reported."
      ("v" "Reviews" my/gtd-process-area)
      ("s" "Supervision" my/gtd-process-area)
      ("a" "Administration" my/gtd-process-area)
+     ("b" "Bureaucracy" my/gtd-process-area)
      ("p" "Personal" my/gtd-process-area)
      ("w" "Workflow" my/gtd-process-area)
      ("P" "Projeto..." my/gtd-process-project)]
