@@ -531,49 +531,40 @@ citecolor=blue,filecolor=blue,menucolor=blue,urlcolor=blue"
  citar-notes-paths '("~/Org")
  )
 
+(defconst my/fish-5ss-template
+  "
+* FISH-5SS
+
+** 5SS
+
+** Field
+
+** Importance
+
+** Supporting ideas
+
+** Hypothesis
+
+* Related Notes
+
+* Metadata
+- Abstract: "
+  "Body of bibliographic notes (FISH-5SS), shared by the citar and Denote
+templates; each appends its own abstract macro.")
+
 (setq citar-templates
-      '((main . "${author editor:30}     ${date year issued:4}     ${title:48}")
+      `((main . "${author editor:30}     ${date year issued:4}     ${title:48}")
         (preview . "${author editor:30}     ${date year issued:4}     ${title:48}")
         (suffix . "          ${=key= id:15}    ${=type=:12}    ${tags keywords:*}")
-        (note . "
+        (note . ,(concat "
 #+OPTIONS: num:nil ^:{} toc:nil
 #+TITLE: ${author}: (${date year}, ${shortjournal})
 #+SUBTITLE: ${author editor}: ${title} - (${date year issued:4}, ${journal shortjournal})
 #+BIBLIOGRAPHY: ~/Org/zotero_refs.bib
 #+SIGNATURE: ~/Org/zotero_refs.bib
 #+cite_export: csl apa.csl
-
-
-\n* FISH-5SS
-
-\n** 5SS
-
-\n** Background and motivation
-
-\n** Supporting Ideas and hypothesis
-
-\n** Purpose, Relevance, and Contribution
-
-\n** Methodology
-
-\n** Results
-
-\n** Interesting findings and not categorized stuff
-
-\n** Critics
-
-\n** Abstract
-
-#+BEGIN_ABSTRACT
-${abstract}
-#+END_ABSTRACT
-
-\n* Specific notes
-\n* Annotations (zotero)
-\n* Additional Backlinks
-\n* References"
-
-              )))
+"
+                         my/fish-5ss-template "${abstract}"))))
 
 (setq enable-remote-dir-locals t)
 
@@ -631,59 +622,7 @@ ${abstract}
             name)))
 
 (setopt denote-templates
-       '((biblio . "
-
-* Metadata
-%(my-denote-journal-link-for-template)
-- Abstract: %^{abstract}
-
-* Takeaway
-
-* Related Notes
-
-* FISH-5SS
-
-** Background
-
-** Arguments
-
-** Contribution
-
-** Theoretical
-
-** Empirical
-
-** Model
-
-** Data
-
-** Methodology
-
-** Results
-
-** Observations
-
-** Limitations
-
-** Critique
-
-** Policy
-
-** Future Work
-
-** Related Work
-
-** Literature
-
-** Debate
-
-** Questions
-
-** Definition
-
-** Example
-
-* References")
+       `((biblio . ,(concat "\n" my/fish-5ss-template "%^{abstract}"))
          (plain . ""))
        citar-denote-template 'biblio)
 
