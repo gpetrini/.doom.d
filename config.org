@@ -3454,7 +3454,7 @@ In Org text outside a heading, run `org-timestamp' with ARG instead."
 
 *** Reading list
 One Denote file (=--reading-list__…readinglist=) holds every reading under =* Readings=.
-A reading has no keyword while undecided; =TOREAD= (decided), =READING=, =READ= and =DROPPED= are local to that file, which stays out of the agenda files.
+A reading has no keyword while undecided; =TOREAD= (decided), =READING=, =READ=, =CATALOGED= (fichado by the fichar skill, not to be read for now) and =DROPPED= are local to that file, which stays out of the agenda files.
 Capture =r= fills it from Zotero (citar), a link or DOI (title from the page, metadata from CrossRef) or a bare title; missing fields read =TO FILL=.
 Turning a reading into =TOREAD= first tags its Zotero item from the controlled vocabulary (creating the item when missing, through the web API), then creates its own note (citar-denote when it has a citekey) and records it in =:NOTE:=.
 =SPC o g L= shows the list by state, grouped by the first link of =Linked to=.
