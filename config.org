@@ -4674,6 +4674,7 @@ Expunge Both
 Channel gpetrini-sent
 Far :gpetrini-remote:"[Gmail]/Sent Mail"
 Near :gpetrini-local:"Sent Mail"
+Sync Pull
 Expunge None
 
 Channel gpetrini-trash
@@ -4684,6 +4685,7 @@ Expunge None
 Channel gpetrini-archive
 Far :gpetrini-remote:"[Gmail]/All Mail"
 Near :gpetrini-local:"All Mail"
+Sync Pull
 Expunge None
 
 Channel gpetrini-drafts
@@ -4691,11 +4693,14 @@ Far :gpetrini-remote:"[Gmail]/Drafts"
 Near :gpetrini-local:"Drafts"
 Expunge Both
 
+# Sync Pull em Sent Mail, All Mail e rótulos (Workflow #23): o mu renomeia as duplicatas ao mover,
+# e reenviá-las tirava da lixeira do Gmail a mensagem excluída no mu4e
 # Rótulos do Gmail (Workflow #11 e #12); Create Near: pasta local nunca cria rótulo
 Channel gpetrini-labels
 Far :gpetrini-remote:
 Near :gpetrini-local:
 Patterns Research Teaching Supervision Reviews Administration Personal next email agenda reading dossie info
+Sync Pull
 Create Near
 Expunge Both
 
