@@ -4587,6 +4587,7 @@ User gpetrinidasilveira@gmail.com
 PassCmd "pass show google/gmail-mbsync"
 AuthMechs LOGIN
 TLSType IMAPS
+Timeout 120
 
 IMAPStore gpetrini-remote
 Account gpetrini
@@ -4599,22 +4600,35 @@ Channel gpetrini-inbox
 Far :gpetrini-remote:
 Near :gpetrini-local:
 Patterns INBOX
+Expunge Both
 
 Channel gpetrini-sent
 Far :gpetrini-remote:"[Gmail]/Sent Mail"
 Near :gpetrini-local:"Sent Mail"
+Expunge None
 
 Channel gpetrini-trash
 Far :gpetrini-remote:"[Gmail]/Trash"
 Near :gpetrini-local:"Trash"
+Expunge None
 
 Channel gpetrini-archive
 Far :gpetrini-remote:"[Gmail]/All Mail"
 Near :gpetrini-local:"All Mail"
+Expunge None
 
 Channel gpetrini-drafts
 Far :gpetrini-remote:"[Gmail]/Drafts"
 Near :gpetrini-local:"Drafts"
+Expunge Both
+
+# Rótulos do Gmail (Workflow #11 e #12); Create Near: pasta local nunca cria rótulo
+Channel gpetrini-labels
+Far :gpetrini-remote:
+Near :gpetrini-local:
+Patterns Research Teaching Supervision Reviews Administration Personal next email agenda reading dossie info
+Create Near
+Expunge Both
 
 Group gpetrini
 Channel gpetrini-inbox
@@ -4622,6 +4636,7 @@ Channel gpetrini-sent
 Channel gpetrini-trash
 Channel gpetrini-archive
 Channel gpetrini-drafts
+Channel gpetrini-labels
 
 #+end_src
 
