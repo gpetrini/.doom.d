@@ -279,6 +279,12 @@
   (setq ess-use-tracebug nil)
   (setq ess-set-style 'RStudio)
   )
+;; languageserver >= 0.3.19 indexa o workspace inteiro; em ~/Documents/Lectures
+;; isso bloqueia o primeiro completion por ~40 s e congela o Emacs.
+;; A opção do R desliga a indexação (eglot-workspace-configuration chega tarde demais).
+(after! eglot
+  (set-eglot-client! 'ess-r-mode
+    '("R" "--slave" "-e" "options(languageserver.index_mode = 'off'); languageserver::run()")))
 
 (setq +format-on-save-disabled-modes
       '(emacs-lisp-mode  ; elisp's mechanisms are good enough
