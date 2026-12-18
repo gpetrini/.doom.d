@@ -4410,6 +4410,45 @@ next free Rnn, appended to the registry.  Defense IDs come from
 
 
 
+** System prerequisites (not tangled)
+
+Steps outside Emacs that the mbsync and mu setup below depends on (Workflow #10, 2026-12-18).
+They run once per machine; the blocks are examples to copy, never tangled.
+
+*** Credential in pass
+
+The Gmail app password (16 characters, generated under Google Account > Security > App passwords) lives in =pass=, read by =PassCmd= in =~/.mbsyncrc=.
+
+#+begin_src sh :tangle no
+pass insert google/gmail-mbsync
+#+end_src
+
+*** AppArmor override for mbsync
+
+Ubuntu ships a profile (=/etc/apparmor.d/mbsync=) that confines =mbsync= to =~/Mail= and forbids running any program, which blocks both the Maildir in =/HDD/Mail= and =PassCmd=.
+The local override allows the Maildir on the HDD, the shell that runs =PassCmd= and =pass= unconfined (it needs =gpg-agent= and =~/.password-store=).
+
+#+begin_src sh :tangle no
+printf '%s\n' 'owner /HDD/Mail/ rw,' 'owner /HDD/Mail/** rwk,' \
+       '/{usr/,}bin/{,da}sh ix,' '/usr/bin/pass Ux,' \
+  | sudo tee /etc/apparmor.d/local/mbsync
+sudo apparmor_parser -r /etc/apparmor.d/mbsync
+#+end_src
+
+*** First sync and mu index
+
+The Maildir root must exist before the first sync; =mu init= is rerun whenever =mu= reports an outdated schema.
+
+#+begin_src sh :tangle no
+mkdir -p /HDD/Mail/gpetrinidasilveira@gmail.com
+mbsync -a
+mu init --maildir=/HDD/Mail --my-address=gpetrinidasilveira@gmail.com
+mu index
+#+end_src
+
+Gmail caps IMAP downloads per day: a first full sync stops with =[OVERQUOTA]= and resumes from where it stopped on the next =mbsync -a=, a day later.
+Reading with =mu find= and =mu view= does not change message flags; opening a message in mu4e marks it as read, and =mbsync= propagates that to Gmail.
+
 ** mbsync configuration
 
 #+begin_src txt :tangle ~/.mbsyncrc
@@ -4423,9 +4462,9 @@ IMAPAccount gpetrini
 Host imap.gmail.com
 Port 993
 User gpetrinidasilveira@gmail.com
-PassCmd "gpg --quiet --for-your-eyes-only --no-tty --decrypt /HDD/Mail/.mbsync-pw-gpetrini@gmail.gpg"
+PassCmd "pass show google/gmail-mbsync"
 AuthMechs LOGIN
-SSLType IMAPS
+TLSType IMAPS
 
 IMAPStore gpetrini-remote
 Account gpetrini
