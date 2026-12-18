@@ -2553,10 +2553,36 @@ An existing citar-denote note of the citekey is linked instead of a new one."
 (add-hook 'org-after-todo-state-change-hook #'my/reading--on-state-change)
 
 ;;;; Zotero: vocabulary tags and items through the web API
-;; pass entry zotero.org: first line the API key (write access to the
-;; personal library), field user-id: the numeric library id.
+;; pass entry zotero/api-key: first line the API key (write access to the
+;; personal library); optional field user-id: the numeric library id,
+;; otherwise asked once to the API (keys/current) and kept for the session.
 
-(defconst my/zotero-pass-entry "zotero.org")
+(defconst my/zotero-pass-entry "zotero/api-key")
+
+(defvar my/zotero--user-id nil
+  "Numeric library id of the API key, once known.")
+
+(defun my/zotero--user-id (key)
+  "Library id of KEY: field user-id of the pass entry, else from the API."
+  (or my/zotero--user-id
+      (setq my/zotero--user-id
+            (or (auth-source-pass-get "user-id" my/zotero-pass-entry)
+                (let* ((url-request-method "GET")
+                       (url-request-extra-headers
+                        `(("Zotero-API-Key" . ,key) ("Zotero-API-Version" . "3")))
+                       (buffer (url-retrieve-synchronously
+                                "https://api.zotero.org/keys/current" t t 20)))
+                  (unless buffer (user-error "Zotero: no answer"))
+                  (with-current-buffer buffer
+                    (unwind-protect
+                        (progn
+                          (goto-char (point-min))
+                          (re-search-forward "\r?\n\r?\n" nil t)
+                          (let ((id (alist-get 'userID
+                                               (json-parse-buffer :object-type 'alist))))
+                            (unless id (user-error "Zotero: the API key has no user id"))
+                            (format "%s" id)))
+                      (kill-buffer buffer))))))))
 
 (defconst my/zotero-tag-regexp "\\`[a-z]+/[a-z0-9-]+\\'"
   "Form of a vocabulary tag: facet/name, lower case.")
@@ -2608,8 +2634,7 @@ An existing citar-denote note of the citekey is linked instead of a new one."
   (require 'json)
   (let* ((key (or (auth-source-pass-get 'secret my/zotero-pass-entry)
                   (user-error "No API key in pass entry %s" my/zotero-pass-entry)))
-         (user (or (auth-source-pass-get "user-id" my/zotero-pass-entry)
-                   (user-error "No user-id field in pass entry %s" my/zotero-pass-entry)))
+         (user (my/zotero--user-id key))
          (url-request-method method)
          (url-request-extra-headers
           `(("Zotero-API-Key" . ,key) ("Zotero-API-Version" . "3")
