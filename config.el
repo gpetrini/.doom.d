@@ -1221,6 +1221,7 @@ the agenda and `org-element' functions then fail on it."
 ;; members [:type TYPE] lists the TYPE files (default ticket; e.g. meeting),
 ;; open or closed, whose root :PROJECT: or :AREA: is the file holding the block.
 ;; archive and archive-warning are defined in gtd-archive.el (MyOrg#26);
+;; maps-reached (open maps without open children) in "Desbloqueio de tickets" (Workflow #18);
 ;; inbox stalled waiting tickler stale someday broken in gtd-review.el (MyOrg#31).
 
 (require 'cl-lib)
@@ -1493,7 +1494,7 @@ items are dropped unless KEEP-HIDDEN."
   (my/gtd--with-id-table
     (let* ((start (point))
            (view (plist-get params :view))
-           (items (unless (memq view '(archive archive-warning inbox someday members))
+           (items (unless (memq view '(archive archive-warning maps-reached inbox someday members))
                     (my/gtd--items (plist-get params :not-regexp) (eq view 'tickler))))
            (horizon (lambda (it) (let ((d (plist-get it :days))) (and d (<= 0 d my/gtd-horizon-days))))))
       (pcase view
@@ -1531,6 +1532,7 @@ items are dropped unless KEEP-HIDDEN."
         ('someday (my/gtd--view-someday))
         ('broken (my/gtd--view-broken items))
         ('archive-warning (my/gtd--view-archive-warning))
+        ('maps-reached (my/gtd--view-maps-reached))
         ('project
          (let ((self (buffer-file-name)))
            (my/gtd--items-table (seq-filter (lambda (it) (and (equal (plist-get it :project) self)
@@ -1914,7 +1916,10 @@ Tickler and WAIT have their own blocks; someday is hidden as in the overview."
       (todo "NEXT" ((org-agenda-overriding-header "NEXT por área")
                     (org-agenda-skip-function #'my/gtd--skip-hidden)
                     (org-super-agenda-groups my/gtd--by-area)))
-      (todo "STRT" ((org-agenda-overriding-header "Em andamento (STRT)"))))
+      (todo "STRT" ((org-agenda-overriding-header "Em andamento (STRT)")))
+      (tags-todo "WAYFINDER=\"map\""
+                 ((org-agenda-overriding-header "Stuck maps (filhos abertos, nenhum NEXT/STRT)")
+                  (org-agenda-skip-function #'my/gtd--skip-unless-stuck-map))))
      ((org-agenda-prefix-format my/gtd--agenda-prefix)
       (org-agenda-skip-scheduled-if-done t)
       (org-agenda-skip-deadline-if-done t)))))
@@ -1966,6 +1971,116 @@ Nothing is saved until \\`q', which also closes what the view opened."
        :desc "Housekeeping (archive closed)" "a" #'my/gtd-housekeeping
        :desc "Import Google Tasks" "i" #'my/gtasks-import
        :desc "Help" "h" #'my/gtd-help))
+
+;; Workflow #18 Relações de desbloqueio no GTD sobre tickets Denote.
+;; The state logic lives in ~/Org/scripts/tickets (promote, maps);
+;; tests: ~/Org/tests/gtd-unblocking/run.sh (reads this block by name).
+
+(defvar my/gtd-tickets-root (expand-file-name "~/Org/")
+  "Root of the Denote tickets, passed to the script as TICKETS_ROOT.")
+
+(defvar my/gtd-tickets-script (expand-file-name "~/Org/scripts/tickets")
+  "Script that lists and promotes Denote tickets.")
+
+(defun my/gtd--tickets (&rest args)
+  "Rows (lists of TSV fields) printed by `my/gtd-tickets-script' with ARGS."
+  (let ((process-environment (cons (concat "TICKETS_ROOT=" my/gtd-tickets-root)
+                                   process-environment)))
+    (with-temp-buffer
+      (unless (zerop (apply #'call-process my/gtd-tickets-script nil '(t nil) nil args))
+        (user-error "tickets %s failed" (string-join args " ")))
+      (mapcar (lambda (line) (split-string line "\t"))
+              (split-string (buffer-string) "\n" t)))))
+
+(defun my/gtd--ticket-file-p (file)
+  "Non-nil if FILE is a Denote ticket (keyword ticket in the name)."
+  (and file (string-match-p "__\\([^_./]+_\\)*ticket\\(_[^./]+\\)*\\.org\\'" file)))
+
+;;;; BLOCKER
+
+(defun my/gtd-block-on-open-blockers (change)
+  "`org-blocker-hook': refuse STRT or DONE while :BLOCKED_BY: is open or broken.
+The refusal names the open blockers through `org-block-entry-blocking'."
+  (let ((value (and (eq (plist-get change :type) 'todo-state-change)
+                    (member (plist-get change :to) '("STRT" "DONE"))
+                    (org-entry-get (plist-get change :position) "BLOCKED_BY")))
+        open)
+    (if (not (and value (setq open (my/gtd--blockers value))))
+        t
+      (setq org-block-entry-blocking
+            (mapconcat (lambda (b) (format "%s (%s)" (car b) (cdr b))) open ", "))
+      nil)))
+
+(add-hook 'org-blocker-hook #'my/gtd-block-on-open-blockers)
+
+;;;; Promotion when a ticket closes
+
+(defun my/gtd-promote-after-close ()
+  "After a ticket root goes DONE or KILL, run `tickets promote'.
+Org buffers under `my/gtd-tickets-root' are saved first; buffers of the
+rewritten files are reverted."
+  (when (and (member org-state '("DONE" "KILL"))
+             (= (org-current-level) 1)
+             (my/gtd--ticket-file-p (buffer-file-name)))
+    (save-some-buffers t (lambda () (and buffer-file-name (derived-mode-p 'org-mode)
+                                         (file-in-directory-p buffer-file-name my/gtd-tickets-root))))
+    (let ((changes (my/gtd--tickets "promote")))
+      (dolist (c changes)
+        (when-let* ((buf (find-buffer-visiting (nth 3 c))))
+          (with-current-buffer buf (revert-buffer t t t))))
+      (when changes
+        (message "tickets promote: %s"
+                 (mapconcat (lambda (c) (format "%s %s→%s" (nth 0 c) (nth 1 c) (nth 2 c)))
+                            changes ", "))))))
+
+(add-hook 'org-after-todo-state-change-hook #'my/gtd-promote-after-close)
+
+;;;; Maps: stuck (engage) and destination reached (overview)
+
+(defun my/gtd--maps ()
+  "Open maps as plists (:id :state :open :active :blocked :title :file)."
+  (mapcar (lambda (r)
+            (list :id (nth 0 r) :state (nth 1 r)
+                  :open (string-to-number (nth 2 r)) :active (string-to-number (nth 3 r))
+                  :blocked (equal (nth 4 r) "1") :title (nth 5 r) :file (nth 6 r)))
+          (my/gtd--tickets "maps")))
+
+(defun my/gtd--map-stuck-p (m)
+  "Unblocked map M with open children, none NEXT or STRT."
+  (and (not (plist-get m :blocked)) (> (plist-get m :open) 0) (zerop (plist-get m :active))))
+
+(defun my/gtd--map-reached-p (m)
+  "Unblocked map M without open children."
+  (and (not (plist-get m :blocked)) (zerop (plist-get m :open))))
+
+(defvar my/gtd--stuck-maps nil
+  "(TIME . IDS) of the last stuck-map computation; the skip function runs per heading.")
+
+(defun my/gtd--stuck-map-ids ()
+  "Identifiers of the stuck maps, recomputed when older than 10 seconds."
+  (unless (and my/gtd--stuck-maps
+               (< (float-time (time-since (car my/gtd--stuck-maps))) 10))
+    (setq my/gtd--stuck-maps
+          (cons (current-time)
+                (mapcar (lambda (m) (plist-get m :id))
+                        (seq-filter #'my/gtd--map-stuck-p (my/gtd--maps))))))
+  (cdr my/gtd--stuck-maps))
+
+(defun my/gtd--skip-unless-stuck-map ()
+  "Agenda skip function: keep only the root heading of a stuck map."
+  (let ((name (file-name-nondirectory (or (buffer-file-name (buffer-base-buffer)) ""))))
+    (unless (and (= (org-current-level) 1)
+                 (string-match "\\`[0-9]\\{8\\}T[0-9]\\{6\\}" name)
+                 (member (match-string 0 name) (my/gtd--stuck-map-ids)))
+      (save-excursion (outline-next-heading) (point)))))
+
+(defun my/gtd--view-maps-reached ()
+  "Overview warning (:view maps-reached): open maps without open children."
+  (when-let* ((maps (seq-filter #'my/gtd--map-reached-p (my/gtd--maps))))
+    (insert "*Aviso:* destino alcançado? fechar o mapa: "
+            (mapconcat (lambda (m) (format "[[denote:%s][%s]]" (plist-get m :id) (plist-get m :title)))
+                       maps ", ")
+            "\n")))
 
 ;;;; Leaving a view
 
