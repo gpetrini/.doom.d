@@ -2629,7 +2629,7 @@ The tags picked are also recorded in :ZOTERO_TAGS:."
   (org-agenda nil "L"))
 
 (map! :leader
-      (:prefix ("o g" . "GTD")
+      (:prefix "o g"
        :desc "Reading list" "L" #'my/reading-list-view
        :desc "Reading: link Zotero" "z" #'my/reading-link-zotero
        :desc "Reading: create note" "N" #'my/reading-create-note
