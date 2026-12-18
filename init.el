@@ -233,7 +233,7 @@
                                         ;yaml                    ; JSON, but readable
 
        :email
-       ;; (mu4e +gmail +org +mbsync)
+       (mu4e +gmail +org +mbsync)
        ;;notmuch
        ;;(wanderlust +gmail)
 

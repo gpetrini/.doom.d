@@ -4550,6 +4550,44 @@ next free Rnn, appended to the registry.  Defense IDs come from
 (add-hook 'async-smtpmail-before-send-hook #'auth-source-pass-enable)
 #+end_src
 
+** Gmail account in mu4e (Workflow #23)
+
+Reading account for the Maildir synced by mbsync (section "mbsync configuration"); sending (msmtp) stays out.
+The =+gmail= flag of the Doom module redefines the marks: =d= moves the message to =Trash= and marks it read without the =T= (trashed) flag, so mbsync appends it to =[Gmail]/Trash= and never sets =\Deleted= in Trash; =r= moves it to =All Mail=, which archives (drops the =INBOX= label).
+The =D= mark deletes the local file and is not the trash path.
+The update runs =mbsync -a=; mu4e runs =mu index= after it.
+
+#+begin_src emacs-lisp
+(set-email-account! "gmail"
+                    '((user-mail-address  . "gpetrinidasilveira@gmail.com")
+                      (user-full-name     . "Gabriel Petrini")
+                      (mu4e-sent-folder   . "/gpetrinidasilveira@gmail.com/Sent Mail")
+                      (mu4e-drafts-folder . "/gpetrinidasilveira@gmail.com/Drafts")
+                      (mu4e-trash-folder  . "/gpetrinidasilveira@gmail.com/Trash")
+                      (mu4e-refile-folder . "/gpetrinidasilveira@gmail.com/All Mail"))
+                    t)
+
+(after! mu4e
+  (setq mu4e-get-mail-command "mbsync -a"
+        mu4e-change-filenames-when-moving t
+        mu4e-trash-without-flag t
+        mu4e-maildir-shortcuts
+        '((:maildir "/gpetrinidasilveira@gmail.com/INBOX"     :key ?i)
+          (:maildir "/gpetrinidasilveira@gmail.com/All Mail"  :key ?a)
+          (:maildir "/gpetrinidasilveira@gmail.com/Sent Mail" :key ?s)
+          (:maildir "/gpetrinidasilveira@gmail.com/Trash"     :key ?t)
+          (:maildir "/gpetrinidasilveira@gmail.com/Drafts"    :key ?d))
+        mu4e-bookmarks
+        (cons '(:name "Unread in INBOX"
+                :query "maildir:\"/gpetrinidasilveira@gmail.com/INBOX\" AND flag:unread"
+                :key ?u)
+              (mapcar (lambda (label)
+                        (list :name (concat "Label " label)
+                              :query (format "maildir:\"/gpetrinidasilveira@gmail.com/%s\"" label)
+                              :key (aref label 0)))
+                      '("next" "email" "agenda" "reading" "dossie" "info")))))
+#+end_src
+
 
 
 
