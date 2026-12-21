@@ -4583,6 +4583,12 @@ The =+gmail= flag of the Doom module redefines the marks: =d= moves the message 
 The =D= mark deletes the local file and is not the trash path.
 The update runs =mbsync -a=; mu4e runs =mu index= after it.
 
+Claude marks a message as read only after the user confirms it, through mu4e's server (all copies of the Message-ID; it reaches Gmail on the next =mbsync -a=):
+
+#+begin_src sh :tangle no
+emacsclient -e '(progn (require (quote mu4e)) (unless (mu4e-running-p) (mu4e t)) (mu4e--server-move "MESSAGE-ID" nil "+S-u-N" t) t)'
+#+end_src
+
 #+begin_src emacs-lisp
 (set-email-account! "gmail"
                     '((user-mail-address  . "gpetrinidasilveira@gmail.com")
@@ -4700,7 +4706,7 @@ Expunge Both
 Channel gpetrini-sent
 Far :gpetrini-remote:"[Gmail]/Sent Mail"
 Near :gpetrini-local:"Sent Mail"
-Sync Pull
+Sync Pull PushFlags
 Expunge None
 
 Channel gpetrini-trash
@@ -4711,7 +4717,7 @@ Expunge None
 Channel gpetrini-archive
 Far :gpetrini-remote:"[Gmail]/All Mail"
 Near :gpetrini-local:"All Mail"
-Sync Pull
+Sync Pull PushFlags
 Expunge None
 
 Channel gpetrini-drafts
@@ -4719,14 +4725,15 @@ Far :gpetrini-remote:"[Gmail]/Drafts"
 Near :gpetrini-local:"Drafts"
 Expunge Both
 
-# Sync Pull em Sent Mail, All Mail e rótulos (Workflow #23): o mu renomeia as duplicatas ao mover,
+# Sync Pull PushFlags em Sent Mail, All Mail e rótulos (Workflow #23): o mu renomeia as duplicatas ao mover,
 # e reenviá-las tirava da lixeira do Gmail a mensagem excluída no mu4e
+# PushFlags: marcar como lida no mu4e chega ao Gmail também nas mensagens fora da INBOX
 # Rótulos do Gmail (Workflow #11 e #12); Create Near: pasta local nunca cria rótulo
 Channel gpetrini-labels
 Far :gpetrini-remote:
 Near :gpetrini-local:
 Patterns Research Teaching Supervision Reviews Administration Personal next email agenda reading dossie info
-Sync Pull
+Sync Pull PushFlags
 Create Near
 Expunge Both
 
@@ -4756,6 +4763,7 @@ port 587
 protocol smtp
 from gpetrinidasilveira@gmail.com
 user gpetrinidasilveira@gmail.com
+tls on
 tls_starttls on
 
 passwordeval "gpg --quiet --for-your-eyes-only --no-tty --decrypt ~/.config/msmtp/msmtp-pass.gpg"
