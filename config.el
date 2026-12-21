@@ -2658,8 +2658,10 @@ An existing citar-denote note of the citekey is linked instead of a new one."
   "Call the Zotero web API; return (STATUS JSON)."
   (require 'auth-source-pass)
   (require 'json)
-  (let* ((key (or (auth-source-pass-get 'secret my/zotero-pass-entry)
-                  (user-error "No API key in pass entry %s" my/zotero-pass-entry)))
+  (let* ((key (encode-coding-string ; unibyte: url.el refuses multibyte headers with an accented body
+               (or (auth-source-pass-get 'secret my/zotero-pass-entry)
+                   (user-error "No API key in pass entry %s" my/zotero-pass-entry))
+               'utf-8))
          (user (my/zotero--user-id key))
          (url-request-method method)
          (url-request-extra-headers
@@ -2669,7 +2671,9 @@ An existing citar-denote note of the citekey is linked instead of a new one."
                 `(("If-Unmodified-Since-Version" . ,(format "%s" version))))))
          (url-request-data (and data (encode-coding-string (json-encode data) 'utf-8)))
          (buffer (url-retrieve-synchronously
-                  (format "https://api.zotero.org/users/%s/%s" user path) t t 20)))
+                  (encode-coding-string
+                   (format "https://api.zotero.org/users/%s/%s" user path) 'utf-8)
+                  t t 20)))
     (unless buffer (user-error "Zotero: no answer"))
     (with-current-buffer buffer
       (unwind-protect
