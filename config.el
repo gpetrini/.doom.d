@@ -3094,6 +3094,7 @@ next free Rnn, appended to the registry.  Defense IDs come from
 
 (after! mu4e
   (setq mu4e-get-mail-command "mbsync -a"
+        mu4e-update-interval nil
         mu4e-change-filenames-when-moving t
         mu4e-trash-without-flag t
         mu4e-maildir-shortcuts

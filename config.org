@@ -4626,7 +4626,8 @@ next free Rnn, appended to the registry.  Defense IDs come from
 Reading account for the Maildir synced by mbsync (section "mbsync configuration"); sending (msmtp) stays out.
 The =+gmail= flag of the Doom module redefines the marks: =d= moves the message to =Trash= and marks it read without the =T= (trashed) flag, so mbsync appends it to =[Gmail]/Trash= and never sets =\Deleted= in Trash; =r= moves it to =All Mail=, which archives (drops the =INBOX= label).
 The =D= mark deletes the local file and is not the trash path.
-The update runs =mbsync -a=; mu4e runs =mu index= after it.
+Periodic synchronization runs outside Emacs via =systemd --user= (=mbsync.timer=, every 30 minutes, calling =~/Org/scripts/mbsync-sync=, Workflow #24): it checks network and =pass= availability, runs =mbsync -a=, and indexes without Xapian lock conflict (delegating =(mu4e-update-index)= via =emacsclient= when the mu4e server is live, or running =mu index= directly otherwise).
+=mu4e-update-interval= is explicitly =nil= so mu4e does not compete with the timer, while =mu4e-get-mail-command= stays ="mbsync -a"= for manual updates with =U= (mu4e runs =mu index= after it).
 
 Claude marks a message as read only after the user confirms it, through mu4e's server (all copies of the Message-ID; it reaches Gmail on the next =mbsync -a=):
 
@@ -4646,6 +4647,7 @@ emacsclient -e '(progn (require (quote mu4e)) (unless (mu4e-running-p) (mu4e t))
 
 (after! mu4e
   (setq mu4e-get-mail-command "mbsync -a"
+        mu4e-update-interval nil
         mu4e-change-filenames-when-moving t
         mu4e-trash-without-flag t
         mu4e-maildir-shortcuts
@@ -4716,6 +4718,16 @@ mu index
 
 Gmail caps IMAP downloads per day: a first full sync stops with =[OVERQUOTA]= and resumes from where it stopped on the next =mbsync -a=, a day later.
 Reading with =mu find= and =mu view= does not change message flags; opening a message in mu4e marks it as read, and =mbsync= propagates that to Gmail.
+
+*** Periodic sync timer (systemd --user)
+
+The 30-minute background sync (Workflow #24) lives in =~/Org/scripts/mbsync-sync= with units under =~/Org/scripts/systemd/=:
+
+#+begin_src sh :tangle no
+systemctl --user link ~/Org/scripts/systemd/mbsync.service
+systemctl --user enable --now ~/Org/scripts/systemd/mbsync.timer
+systemctl --user list-timers mbsync.timer
+#+end_src
 
 ** mbsync configuration
 
@@ -4837,7 +4849,8 @@ mu index
       ;; messages don't really "move"
       mu4e-index-lazy-check nil)
 
-(setq mu4e-update-interval 300)
+;; Desligado: sincronização periódica via systemd --user (mbsync.timer, Workflow #24).
+(setq mu4e-update-interval nil)
 ;; TODO Set how to send the e-mail
 
 (setq mu4e-headers-fields
