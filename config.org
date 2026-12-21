@@ -3212,6 +3212,46 @@ Nothing is saved until \\`q', which also closes what the view opened."
       (my/gtd-overview-mode 1))
     (my/gtd--with-id-table (org-update-all-dblocks))))
 
+;;;; Updating the blocks of every file
+
+(defun my/gtd--block-files ()
+  "Denote files outside archive/ and tests/ with a my-gtd or my-supervisions block."
+  (with-temp-buffer
+    (apply #'call-process "grep" nil t nil "-rlE" "--include=*.org"
+           "--exclude-dir=archive" "--exclude-dir=tests"
+           "^[ \t]*#\\+BEGIN: my-(gtd|supervisions)" (denote-directories))
+    (split-string (buffer-string) "\n" t)))
+
+(defun my/gtd-update-blocks ()
+  "Update the GTD blocks of every file that has them, and save those files.
+Unedited buffers changed on disk are reloaded first, because the views read
+the buffers.  A file with unsaved edits is updated but not saved."
+  (interactive)
+  (let ((before (buffer-list)) (files (my/gtd--block-files)) pending)
+    (dolist (buffer before)
+      (when (and (my/gtd--org-file-buffer-p buffer)
+                 (not (buffer-modified-p buffer))
+                 (file-exists-p (buffer-file-name buffer))
+                 (not (verify-visited-file-modtime buffer)))
+        (with-current-buffer buffer (revert-buffer t t t))))
+    (my/gtd--with-id-table
+      (dolist (file files)
+        (with-current-buffer (find-file-noselect file)
+          (let ((edited (buffer-modified-p)))
+            (org-with-wide-buffer
+             (org-map-dblocks
+              (lambda ()
+                (when (looking-at-p "[ \t]*#\\+BEGIN: my-\\(?:gtd\\|supervisions\\)")
+                  (org-update-dblock)))))
+            (if edited (push (buffer-name) pending) (save-buffer))))))
+    (dolist (buffer (buffer-list))
+      (when (and (not (memq buffer before))
+                 (my/gtd--org-file-buffer-p buffer)
+                 (not (buffer-modified-p buffer)))
+        (kill-buffer buffer)))
+    (message "Blocos atualizados em %d arquivos%s" (length files)
+             (if pending (format "; com edição não salva: %s" (string-join pending ", ")) ""))))
+
 (defun my/gtd-help ()
   "Open the GTD help file (shortcuts and ticket workflow); keep it in step with this section."
   (interactive)
@@ -3226,6 +3266,7 @@ Nothing is saved until \\`q', which also closes what the view opened."
        :desc "Overview" "o" #'my/gtd-overview
        :desc "Housekeeping (archive closed)" "a" #'my/gtd-housekeeping
        :desc "Import Google Tasks" "i" #'my/gtasks-import
+       :desc "Update all blocks" "u" #'my/gtd-update-blocks
        :desc "Help" "h" #'my/gtd-help))
 #+end_src
 
