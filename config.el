@@ -931,6 +931,28 @@ Priority and effort are prompted and omitted when left empty."
                     ":NICKNAME: %%^{Nickname}\n:EMAIL: %%^{Email}\n:END:\n%%?")
             name (denote-sluggify-title name))))
 
+(defun my/capture-ie-contact-file ()
+  "The versioned contact file (not the _alunos files), for IE professors and staff."
+  (or (denote-get-path-by-id "20261202T112041")
+      (user-error "Contacts file 20261202T112041 not found")))
+
+(defun my/capture-ie-contact-template (tags props)
+  "Contact heading with TAGS whose PROPS (name . prompt) include RAMAL."
+  (let ((name (read-string "Name (sem acentos): ")))
+    (concat "* " name " " tags "\n:PROPERTIES:\n:CUSTOM_ID: "
+            (denote-sluggify-title name) "\n:CREATED: %U\n"
+            (mapconcat (lambda (p) (format ":%s: %%^{%s}\n" (car p) (cdr p))) props "")
+            ":END:\n%?")))
+
+(defun my/capture-professor-template ()
+  (my/capture-ie-contact-template
+   ":unicamp:" '(("NICKNAME" . "Nickname") ("EMAIL" . "Email") ("RAMAL" . "Ramal"))))
+
+(defun my/capture-staff-template ()
+  "Like `my/capture-professor-template', with RAMAL asked first."
+  (my/capture-ie-contact-template
+   ":unicamp:funcionario:" '(("RAMAL" . "Ramal") ("NICKNAME" . "Nickname") ("EMAIL" . "Email"))))
+
 (after! org
   (setq org-capture-templates
         '(("i" "Inbox" entry (file my/capture-inbox-file)
@@ -960,7 +982,11 @@ Priority and effort are prompted and omitted when left empty."
           ("r" "Reading" entry (file+function my/reading-file my/reading-goto-root)
            (function my/reading-capture-template) :kill-buffer t)
           ("c" "Contact" entry (file my/capture-contact-file)
-           (function my/capture-contact-template) :kill-buffer t))))
+           (function my/capture-contact-template) :kill-buffer t)
+          ("p" "Professor (IE)" entry (file my/capture-ie-contact-file)
+           (function my/capture-professor-template) :kill-buffer t)
+          ("f" "Staff (IE)" entry (file my/capture-ie-contact-file)
+           (function my/capture-staff-template) :kill-buffer t))))
 
 (defvar my/gtd-project-blocks
   (concat "\n** Itens abertos\n#+BEGIN: my-gtd :view project\n#+END:\n"
@@ -973,7 +999,7 @@ project and supervision files (update with C-c C-x C-u).")
   "Create a Denote file of TYPE with its root heading.
 TYPE is one of area, project, supervision, ticket or meeting; further
 keywords are prompted.  A supervision is a _project in supervisions/ (MyOrg#34).
-Contacts are headings in contacts/, captured with key c."
+Contacts are headings in contacts/, captured with keys c, p and f."
   (interactive
    (list (completing-read "Type: " '("area" "project" "supervision" "ticket" "meeting") nil t)))
   (let* ((title (denote-title-prompt))
