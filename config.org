@@ -2583,7 +2583,7 @@ Dependem de =my/denote-files-of-type= e =my/denote-link-string= (seção Agenda 
 ;; open or closed, whose root :PROJECT: or :AREA: is the file holding the block.
 ;; archive and archive-warning are defined in gtd-archive.el (MyOrg#26);
 ;; maps-reached (open maps without open children) in "Desbloqueio de tickets" (Workflow #18);
-;; inbox stalled waiting tickler stale someday broken in gtd-review.el (MyOrg#31).
+;; inbox stalled waiting tickler stale undated someday broken in gtd-review.el (MyOrg#31).
 
 (require 'cl-lib)
 (require 'subr-x)
@@ -2726,14 +2726,24 @@ Return the symbol `missing' when the heading is not found."
           :tags (seq-filter (lambda (tag) (string-prefix-p "@" tag)) (org-get-tags))
           :blockers (my/gtd--blockers (org-entry-get nil "BLOCKED_BY"))
           :delegated (org-entry-get nil "DELEGATED_TO")
-          :stale (and (equal state "NEXT") (my/gtd--stale-p))
+          ;; A NEXT item dated today or later is planned, not stagnant.
+          :stale (and (equal state "NEXT")
+                      (not (and date (>= (org-time-stamp-to-now date) 0)))
+                      (my/gtd--stale-p))
+          :map (equal (org-entry-get nil "WAYFINDER") "map")
           :hidden (my/gtd--hidden-p))))
+
+(defvar org-ql-cache)
 
 (defun my/gtd--select (files query action)
   "`org-ql-select' over FILES; nil when FILES is empty.
-\(`org-ql-select' on nil would search the current buffer.)"
+\(`org-ql-select' on nil would search the current buffer.)
+The org-ql cache is bypassed: it lasts until the buffer changes, but `:days',
+`:stale' and `:blockers' also depend on today and on other files."
   (require 'org-ql)
-  (when files (org-ql-select files query :action action)))
+  (when files
+    (let ((org-ql-cache (make-hash-table :weakness 'key)))
+      (org-ql-select files query :action action))))
 
 (defun my/gtd--items (&optional not-regexp keep-hidden)
   "Open items of area, project and ticket files.
@@ -2856,7 +2866,7 @@ items are dropped unless KEEP-HIDDEN."
     (let* ((start (point))
            (view (plist-get params :view))
            (items (unless (memq view '(archive archive-warning maps-reached inbox someday members))
-                    (my/gtd--items (plist-get params :not-regexp) (eq view 'tickler))))
+                    (my/gtd--items (plist-get params :not-regexp) (memq view '(tickler stalled)))))
            (horizon (lambda (it) (let ((d (plist-get it :days))) (and d (<= 0 d my/gtd-horizon-days))))))
       (pcase view
         ('commitments
@@ -2890,6 +2900,7 @@ items are dropped unless KEEP-HIDDEN."
         ('waiting (my/gtd--view-waiting items))
         ('tickler (my/gtd--view-tickler items))
         ('stale (my/gtd--view-stale items))
+        ('undated (my/gtd--view-undated items))
         ('someday (my/gtd--view-someday))
         ('broken (my/gtd--view-broken items))
         ('archive-warning (my/gtd--view-archive-warning))
@@ -3121,9 +3132,11 @@ archived whole); inbox items are top-level headings and are archived."
 ;; Views (handled by `org-dblock-write:my-gtd'):
 ;;   :view inbox     headings of the inbox file
 ;;   :view stalled   open projects without NEXT/STRT/WAIT (own headings or tickets)
+;;                   and without any item dated today or later
 ;;   :view waiting   WAIT whose follow-up date is past or within a week
 ;;   :view tickler   ticklers revealed within the next week
-;;   :view stale     NEXT stagnant for over `my/gtd-stale-days'
+;;   :view stale     NEXT stagnant for over `my/gtd-stale-days', not dated ahead
+;;   :view undated   free items without SCHEDULED nor DEADLINE (Claude Code #34)
 ;;   :view someday   headings tagged someday (keyword or not)
 ;;   :view broken    :BLOCKED_BY: links without target
 
@@ -3142,18 +3155,29 @@ archived whole); inbox items are top-level headings and are archived."
                      (list (replace-regexp-in-string "|" "\\\\vert{}" (org-link-display-format (org-get-heading t t t t)))
                            (my/gtd--date-string (org-entry-get nil "CREATED")))))))
 
+(defun my/gtd--moving-p (it)
+  "Non-nil if IT keeps its project moving: an open action or a date ahead."
+  (let ((ts (or (plist-get it :date) (plist-get it :sched))))
+    (or (and (not (plist-get it :hidden))
+             (member (plist-get it :state) '("NEXT" "STRT" "WAIT")))
+        (and ts (>= (org-time-stamp-to-now ts) 0)))))
+
 (defun my/gtd--view-stalled (items)
-  "Open, visible project roots with no NEXT/STRT/WAIT item pointing to them."
+  "Open, visible project roots with nothing moving (see `my/gtd--moving-p').
+ITEMS must include hidden ones: a future tickler also keeps a project moving."
   (my/gtd--table
    '("Projeto" "Estado" "Área")
    (cl-loop for root in items
             for project = (plist-get root :project)
             when (and (plist-get root :root) (equal (plist-get root :file) project)
+                      (not (plist-get root :hidden))
                       (not (seq-some (lambda (it)
                                        (and (equal (plist-get it :project) project)
-                                            (not (and (plist-get it :root)
-                                                      (equal (plist-get it :file) project)))
-                                            (member (plist-get it :state) '("NEXT" "STRT" "WAIT"))))
+                                            ;; The root counts by its date, not by its state.
+                                            (if (and (plist-get it :root)
+                                                     (equal (plist-get it :file) project))
+                                                (and (plist-get it :days) (>= (plist-get it :days) 0))
+                                              (my/gtd--moving-p it))))
                                      items)))
             collect (list (my/gtd--name project) (plist-get root :state)
                           (my/gtd--name (plist-get root :area))))))
@@ -3187,11 +3211,28 @@ archived whole); inbox items are top-level headings and are archived."
                               (my/gtd--name (plist-get it :area))))
            (my/gtd--sort (seq-filter (lambda (it) (plist-get it :stale)) items)))))
 
+(defun my/gtd--view-undated (items)
+  "Free items without date, TODO last; project roots and maps are left out."
+  (let ((free (my/gtd--sort
+               (seq-remove (lambda (it) (or (plist-get it :date) (plist-get it :sched)
+                                            (plist-get it :blockers) (plist-get it :map)
+                                            (and (plist-get it :root)
+                                                 (equal (plist-get it :file) (plist-get it :project)))))
+                           items))))
+    (my/gtd--table
+     '("Estado" "Item" "Projeto" "Área")
+     (mapcar (lambda (it) (list (plist-get it :state) (my/gtd--item-link it)
+                                (my/gtd--name (plist-get it :project))
+                                (my/gtd--name (plist-get it :area))))
+             (append (seq-remove (lambda (it) (equal (plist-get it :state) "TODO")) free)
+                     (seq-filter (lambda (it) (equal (plist-get it :state) "TODO")) free))))))
+
 (defun my/gtd--view-someday ()
   "Headings with a local someday tag, with or without TODO keyword."
   (my/gtd--table
-   '("Item" "Projeto" "Área")
-   (mapcar (lambda (it) (list (my/gtd--item-link it) (my/gtd--name (plist-get it :project))
+   '("Data" "Item" "Projeto" "Área")
+   (mapcar (lambda (it) (list (my/gtd--date-string (or (plist-get it :date) (plist-get it :sched)))
+                              (my/gtd--item-link it) (my/gtd--name (plist-get it :project))
                               (my/gtd--name (plist-get it :area))))
            (my/gtd--select (my/denote-files-of-type "area" "project" "ticket")
                            '(and (tags-local "someday") (not (done)))
