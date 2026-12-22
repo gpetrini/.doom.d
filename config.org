@@ -1175,7 +1175,7 @@ The following config is necessary to make per-projects files in the server
                    (let ((f (denote name '("journal") 'org)))
                      (with-current-buffer (find-file-noselect f)
                        (goto-char (point-max))
-                       (insert "\n#+BEGIN: denote-backlinks :excluded-dirs-regexp nil :sort-by-component nil :reverse-sort nil :id-only nil :this-heading-only nil :include-date nil :not-regexp \"_toread\"\n#+END:\n")
+                       (insert "\n#+BEGIN: denote-backlinks :excluded-dirs-regexp nil :sort-by-component nil :reverse-sort nil :id-only nil :this-heading-only nil :include-date nil :not-regexp \"_\\\\(toread\\\\|meeting\\\\)\"\n#+END:\n")
                        (save-buffer)
                        (kill-buffer))
                      f))))
