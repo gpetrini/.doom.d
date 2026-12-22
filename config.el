@@ -748,11 +748,38 @@ Pode ser chamado no Dired sobre um arquivo, ou num buffer PDF, ou a partir de `~
 (dolist (fn '(my/denote-suggest-links my/topic-links-apply-pair
               my/topic-links-apply-proposals my/topic-links-corpus
               my/topic-links-candidates my/topic-links-cited
-              my/topic-links-batch my/topic-links-batch-by-citations))
+              my/topic-links-batch my/topic-links-batch-by-citations
+              my/denote-link-mentions))
   (autoload fn (expand-file-name "lisp/topic-links" doom-user-dir) nil
             (memq fn '(my/denote-suggest-links my/topic-links-apply-proposals
+                       my/denote-link-mentions
                        my/topic-links-batch-by-citations))))
 (map! :leader :desc "Suggest See also links" "n L" #'my/denote-suggest-links)
+(map! :leader
+      :desc "Link unlinked mentions" "n M" #'my/denote-link-mentions
+      :desc "Backlinks with context" "n B" #'denote-backlinks)
+
+(defun my/project-note-ids (dir)
+  "Denote identifiers in the Projeto: line of DIR/CLAUDE.md, or nil."
+  (let ((file (expand-file-name "CLAUDE.md" dir)) ids)
+    (when (file-readable-p file)
+      (with-temp-buffer
+        (insert-file-contents file)
+        (when (re-search-forward "^\\(?:- \\)?Projeto:" nil t)
+          (while (re-search-forward "[0-9]\\{8\\}T[0-9]\\{6\\}" (line-end-position) t)
+            (push (match-string 0) ids)))))
+    (nreverse ids)))
+
+(defun my/project-note-open ()
+  "Open the Denote project note declared by the current repository."
+  (interactive)
+  (let* ((dir (or (locate-dominating-file default-directory #'my/project-note-ids)
+                  (user-error "No CLAUDE.md with a Projeto: line above %s" default-directory)))
+         (files (delq nil (mapcar #'denote-get-path-by-id (my/project-note-ids dir)))))
+    (unless files (user-error "Project note of %s not found" dir))
+    (find-file (if (cdr files) (completing-read "Project note: " files nil t) (car files)))))
+
+(map! :leader :desc "Project note of this repository" "n P" #'my/project-note-open)
 
 (setq org-agenda-time-grid
       '((daily today require-timed)

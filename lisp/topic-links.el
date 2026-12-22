@@ -601,5 +601,82 @@ COUNTS is read as numbers separated by spaces, e.g. \"0 2\"."
                      (read-string "Title: " "Hipernotebook: propostas de ligação do lote ")))
   (find-file (my/topic-links-batch (my/topic-links-cited (my/topic-links-corpus) counts) title)))
 
+;;;; Unlinked mentions in the current note (Doom #29)
+
+(defun my/topic-links-titles ()
+  "Alist of (DOWNCASED-TITLE . IDS) of the topic notes that can be searched in prose.
+As in `my/topic-links-corpus', only titles of two or more content words."
+  (let (titles)
+    (dolist (f (directory-files my/topic-links-directory t
+                                "\\`[0-9]\\{8\\}T[0-9]\\{6\\}.*\\.org\\'") titles)
+      (when (cl-intersection (my/topic-links--kws f) my/topic-links-topic-types :test #'equal)
+        (let ((title (downcase (my/topic-links--title f)))
+              (id (substring (file-name-nondirectory f) 0 15)))
+          (when (>= (length (my/topic-links--tokens title)) 2)
+            (push id (alist-get title titles nil nil #'equal))))))))
+
+(defun my/topic-links--prose-p ()
+  "Non-nil when the text at point may take a link: paragraph or table, outside
+links, code and citations."
+  (save-match-data
+    (and (memq (org-element-type (org-element-at-point)) '(paragraph table-row))
+         (not (memq (org-element-type (org-element-context))
+                    '(link code verbatim citation citation-reference))))))
+
+(defun my/topic-links-unlinked-mentions (titles self)
+  "First mention of each note of TITLES that the current buffer does not link to.
+TITLES is as returned by `my/topic-links-titles'; SELF is the identifier of the
+current note.  Return a list of (BEG END IDS), in buffer order."
+  (let ((case-fold-search t) seen found)
+    (when titles
+      (save-excursion
+        (goto-char (point-min))
+        (while (re-search-forward "denote:\\([0-9]\\{8\\}T[0-9]\\{6\\}\\)" nil t)
+          (push (match-string-no-properties 1) seen))
+        (goto-char (point-min))
+        (let ((re (regexp-opt (mapcar #'car titles) 'words)))
+          (while (re-search-forward re nil t)
+            (let ((beg (match-beginning 0)) (end (match-end 0))
+                  (ids (alist-get (downcase (match-string-no-properties 0)) titles
+                                  nil nil #'equal)))
+              (when (and (not (member self ids))
+                         (not (cl-intersection ids seen :test #'equal))
+                         (save-excursion (goto-char beg) (my/topic-links--prose-p)))
+                (setq seen (append ids seen))
+                (push (list beg end ids) found)))))))
+    (nreverse found)))
+
+(defun my/denote-link-mentions ()
+  "Offer a denote: link for each topic note mentioned without a link in this buffer.
+Only the first mention of each note is offered, and the text stays as the link
+description.  The buffer is not saved."
+  (interactive)
+  (unless (derived-mode-p 'org-mode) (user-error "topic-links: not an Org buffer"))
+  (let* ((name (file-name-nondirectory (or buffer-file-name "")))
+         (self (and (string-match "\\`[0-9]\\{8\\}T[0-9]\\{6\\}" name) (match-string 0 name)))
+         (hits (mapcar (lambda (h) (list (copy-marker (nth 0 h)) (copy-marker (nth 1 h)) (nth 2 h)))
+                       (my/topic-links-unlinked-mentions (my/topic-links-titles) self)))
+         (ov (make-overlay (point) (point)))
+         (linked 0))
+    (overlay-put ov 'face 'highlight)
+    (unwind-protect
+        (save-excursion
+          (catch 'quit
+            (pcase-dolist (`(,beg ,end ,ids) hits)
+              (goto-char beg)
+              (org-fold-show-context)
+              (move-overlay ov beg end)
+              (let ((text (buffer-substring-no-properties beg end)))
+                (pcase (read-char-choice (format "Link \"%s\"? (y, n, q) " text) '(?y ?n ?q))
+                  (?q (throw 'quit nil))
+                  (?y (let ((id (if (cdr ids)
+                                    (completing-read (format "Note for \"%s\": " text) ids nil t)
+                                  (car ids))))
+                        (delete-region beg end)
+                        (insert (format "[[denote:%s][%s]]" id text))
+                        (cl-incf linked))))))))
+      (delete-overlay ov))
+    (message "topic-links: %d of %d mentions linked" linked (length hits))))
+
 (provide 'topic-links)
 ;;; topic-links.el ends here
