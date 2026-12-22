@@ -2182,19 +2182,50 @@ completion."
   (unless (org-at-heading-p) (outline-next-heading))
   (unless (org-at-heading-p) (user-error "No root heading in %s" (buffer-name))))
 
+;; Workflow #17: an immediate action made from an e-mail is due five days after
+;; the message arrived; ticklers and items the user dated keep only their date.
+(defun my/email--find (query)
+  "Messages matching the mu QUERY, oldest first, as mu4e plists.
+Only reads the mu index; signals an error when mu fails."
+  (with-temp-buffer
+    (let* ((coding-system-for-read 'utf-8)
+           (status (call-process "mu" nil '(t nil) nil "find" query
+                                 "--format=sexp" "--skip-dups" "--sortfield=date"))
+           messages)
+      (unless (memq status '(0 2))      ; 2: no matches
+        (error "mu find failed (%s)" status))
+      (when (eq status 0)
+        (goto-char (point-min))
+        (while (progn (skip-chars-forward " \n") (not (eobp)))
+          (push (read (current-buffer)) messages)))
+      (nreverse messages))))
+
+(defun my/email--deadline (message)
+  "Date, as an Org timestamp body, five days after MESSAGE was received."
+  (format-time-string "%Y-%m-%d %a" (time-add (plist-get message :date) (days-to-time 5))))
+
+(defun my/capture--email-deadline ()
+  "Deadline of an action captured from the mu4e message at point, else nil."
+  (when-let* ((message (and (derived-mode-p 'mu4e-view-mode 'mu4e-headers-mode)
+                            (mu4e-message-at-point t))))
+    (my/email--deadline message)))
+
 (defun my/capture--action (keyword head &optional tags planning props)
   "Template for a KEYWORD action with HEAD text, TAGS, PLANNING line and PROPS lines.
-Priority and effort are prompted and omitted when left empty."
-  (let ((prio (completing-read "Priority (RET = none): " '("A" "B" "C") nil t))
-        (effort (read-string "Effort (RET = none): ")))
+Priority and effort are prompted and omitted when left empty.
+Without PLANNING, an action captured from a mu4e message gets its five-day
+DEADLINE and the link to the message."
+  (let* ((prio (completing-read "Priority (RET = none): " '("A" "B" "C") nil t))
+         (effort (read-string "Effort (RET = none): "))
+         (due (unless planning (my/capture--email-deadline))))
     (concat "* " keyword " "
             (if (string-empty-p prio) "" (format "[#%s] " prio))
             head (or tags "") "\n"
-            (or planning "")
+            (or planning (if due (format "DEADLINE: <%s>\n" due) ""))
             ":PROPERTIES:\n:CREATED: %U\n"
             (if (string-empty-p effort) "" (format ":EFFORT: %s\n" effort))
             (or props "")
-            ":END:\n%i")))
+            ":END:\n" (if due "%a\n" "") "%i")))
 
 (defun my/capture-next-template ()
   (let ((tags (completing-read-multiple "Contexts (RET = none): "
@@ -3309,6 +3340,33 @@ Tickler and WAIT have their own blocks; someday is hidden as in the overview."
             (member "someday" (org-get-tags)))
     (save-excursion (outline-next-heading) (point))))
 
+(defvar my/gtd-overdue-email-query
+  "maildir:\"/gpetrinidasilveira@gmail.com/INBOX\" AND flag:unread AND date:..5d"
+  "mu query of the INBOX messages unread for over five days (Workflow #17).")
+
+(defun my/gtd--agenda-emails (_match)
+  "Agenda block listing `my/gtd-overdue-email-query'; RET opens the message in mu4e."
+  (org-agenda-prepare)
+  (insert (propertize "E-mails não lidos há mais de 5 dias" 'face 'org-agenda-structure) "\n")
+  (condition-case err
+      (dolist (m (my/email--find my/gtd-overdue-email-query))
+        (let ((from (car (plist-get m :from)))
+              (id (plist-get m :message-id)))
+          (insert-text-button
+           (format " %-21s%s %s"
+                   (truncate-string-to-width
+                    (or (plist-get from :name) (plist-get from :email) "") 20 nil nil "…")
+                   (format-time-string "%d/%m" (plist-get m :date))
+                   (string-trim (or (plist-get m :subject) "(sem assunto)")))
+           'face 'default
+           'keymap (define-keymap :parent button-map "<return>" #'push-button)
+           'action (lambda (_)
+                     (require 'mu4e-org)
+                     (mu4e-org-open (concat "msgid:" id))))
+          (insert "\n")))
+    ;; Shown in the block: an empty list must mean no overdue message.
+    (error (insert " Consulta ao mu falhou: " (error-message-string err) "\n"))))
+
 (after! org-agenda
   (add-to-list
    'org-agenda-custom-commands
@@ -3324,6 +3382,7 @@ Tickler and WAIT have their own blocks; someday is hidden as in the overview."
                  ((org-agenda-overriding-header "Tickler")))
       (tags-todo "TODO=\"WAIT\"+SCHEDULED<=\"<today>\""
                  ((org-agenda-overriding-header "Delegados a cobrar")))
+      (my/gtd--agenda-emails "")
       (todo "NEXT" ((org-agenda-overriding-header "NEXT por área")
                     (org-agenda-skip-function #'my/gtd--skip-hidden)
                     (org-super-agenda-groups my/gtd--by-area)))
@@ -3698,6 +3757,17 @@ A buffer that fails to save, or changed on disk, stays open and is reported."
   (interactive)
   (my/gtd--on-item (lambda () (org-todo "KILL"))))
 
+(defun my/gtd--email-deadline ()
+  "Give the undated action at point, if linked to an e-mail, its five-day DEADLINE."
+  (unless (or (org-entry-get nil "SCHEDULED") (org-entry-get nil "DEADLINE"))
+    (when-let* ((id (save-excursion
+                      (org-back-to-heading t)
+                      (when (re-search-forward "mu4e:msgid:\\([^] \t\n]+\\)"
+                                               (save-excursion (org-end-of-subtree t) (point)) t)
+                        (match-string-no-properties 1))))
+                (message (car (my/email--find (concat "msgid:" id)))))
+      (org-deadline nil (my/email--deadline message)))))
+
 (defun my/gtd--move (dest)
   "Ask state and date of the inbox item, then refile it under the root of DEST."
   (let* ((marker (my/gtd--target))
@@ -3724,6 +3794,9 @@ A buffer that fails to save, or changed on disk, stays open and is reported."
         (org-schedule '(4)))
       (when (and when-str (not (string-empty-p when-str)))
         (org-schedule nil (org-read-date nil nil when-str)))
+      (when (member state '("NEXT" "TODO"))
+        ;; A mu failure is reported and must not block the refile.
+        (with-demoted-errors "Prazo do e-mail: %S" (my/gtd--email-deadline)))
       (when delegate (org-entry-put nil "DELEGATED_TO" delegate))
       (let ((source (current-buffer))
             (target (find-file-noselect dest))
@@ -5833,7 +5906,7 @@ A skill revisar-inbox valida o heading e o move para o arquivo do grupo.
       (user-error "No acervo-normativo catalog in ~/Documents/DossIE/acervo")))
 
 (defvar my/dossie--pending nil
-  "(TEXT TITLE CUSTOM_ID) of the act being captured with A.")
+  "(TEXT TITLE CUSTOM_ID DEADLINE) of the act being captured with A.")
 
 (defun my/dossie-take-pending ()
   (car my/dossie--pending))
@@ -5856,12 +5929,12 @@ A skill revisar-inbox valida o heading e o move para o arquivo do grupo.
                         ":CODIGO:     " codigo "\n"
                         ":EMISSOR:    " emissor "\n"
                         ":PUBLICACAO:\n:VIGENCIA:\n:URL:\n:ARQUIVO:\n:END:\n")
-                title custom-id))
+                title custom-id (my/capture--email-deadline)))
     "%(my/dossie-take-pending)Anunciado em: %a\n%?"))
 
 (defun my/dossie-pending-action ()
   "After capture A, a NEXT in Bureaucracy to obtain the act, linked to its heading."
-  (pcase-let ((`(,_ ,title ,custom-id) my/dossie--pending))
+  (pcase-let ((`(,_ ,title ,custom-id ,due) my/dossie--pending))
     (setq my/dossie--pending nil)
     (unless org-note-abort
       (let ((area (seq-find (lambda (f) (equal (denote-retrieve-filename-title f) "bureaucracy"))
@@ -5872,6 +5945,7 @@ A skill revisar-inbox valida o heading e o move para o arquivo do grupo.
            (goto-char (point-max))
            (unless (bolp) (insert "\n"))
            (insert "** NEXT Obter e arquivar no DossIE: " title "\n"
+                   (if due (format "DEADLINE: <%s>\n" due) "")
                    ":PROPERTIES:\n"
                    (format-time-string ":CREATED: [%Y-%m-%d %a %H:%M]\n")
                    (format ":DOSSIE: [[denote:%s::#%s][%s]]\n"
