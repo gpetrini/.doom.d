@@ -17,7 +17,7 @@
   (concat "* Cited by\n#+BEGIN: denote-backlinks :not-regexp \"_\\\\("
           (mapconcat #'identity
                      '("ticket" "project" "area" "overview" "review" "help" "inbox"
-                       "proposal" "placeholder" "definition" "schoolofthought" "country")
+                       "proposal" "placeholder" "definition" "schoolofthought" "country" "meeting")
                      "\\\\|")
           "\\\\)\"\n#+END:\n")
   "Backlinks block of a new See also section: no GTD files and no topic types,
